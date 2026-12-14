@@ -1,0 +1,106 @@
+[P:Normal] 硬件
+[P:Normal] 开发板
+=== TABLE 1 ===
+ | 
+=== END TABLE ===
+[P:Normal] 带触摸液晶屏
+=== TABLE 2 ===
+液晶屏参数 | 液晶屏参数
+屏幕尺寸 | 2.8 inch
+屏幕类型 | IPS
+分辨率 | 240xRGBx320 (pixels)
+有效显示区 | 43.20(W)x57.60(H)(mm)
+最大颜色数目 | 262K
+驱动IC | ILI9341V
+显示接口 | 4-Line SPI
+像素尺寸 | 0.153(H)x0.153(V)(mm)
+可视角度 | ALL 0’CLOCK
+背光亮度(典型值) | 280(cd/m2)
+背光灯类型 | White LED*4
+工作温度 | -30~80(℃)
+存储温度 | -30~80(℃)
+触摸屏参数 | 触摸屏参数
+有效区尺寸 | 2.8 inch
+触摸屏类型 | 电容触摸屏
+触摸屏分辨率 | 240x320(pixels)
+驱动IC | FT6336G
+可视窗口尺寸 | 43.60±0.15(W)x58.05±0.15(H)(mm)
+通信接口 | IIC
+工作温度 | -20~70(℃)
+存储温度 | -30~80(℃)
+=== END TABLE ===
+[P:Normal] 引脚功能说明
+=== TABLE 3 ===
+序号 | 模块引脚 | 引脚说明
+1 | VCC | 屏电源正
+2 | GND | 屏电源地
+3 | LCD_CS | 液晶屏片选控制信号，低电平有效
+4 | LCD_RST | 液晶屏复位控制信号，低电平复位
+5 | LCD_RS | 液晶屏命令/数据选择控制信号 / 高电平：数据，低电平：命令
+6 | SDI(MOSI) | SPI总线写数据信号（SD卡和液晶屏共用）
+7 | SCK | SPI总线时钟信号（SD卡和液晶屏共用）
+8 | LED | 液晶屏背光控制信号（如需要控制，请接引脚，如不需要控制，可以不接）
+9 | SDO(MISO) | SPI总线读数据信号（SD卡和液晶屏共用）
+10 | CTP_SCL | 电容触摸屏IIC总线时钟信号（无触摸屏的模块不需连接）
+11 | CTP_RST | 电容触摸屏复位控制信号，低电平复位（无触摸屏的模块不需连接）
+12 | CTP_SDA | 电容触摸屏IIC总线数据信号（无触摸屏的模块不需连接）
+13 | CTP_INT | 电容触摸屏IIC总线触摸中断信号，产生触摸时，输入低电平到主控（无触摸屏的模块不需连接）
+14 | SD_CS | SD卡片选控制信号，低电平有效（不使用SD卡功能，可不接）
+=== END TABLE ===
+[P:Normal] 详细资料见如下网址：
+[P:Normal] http://www.lcdwiki.com/zh/2.8inch_IPS_SPI_Module_ILI9341
+[P:Normal] 液晶屏和ESP32接口定义
+=== TABLE 4 ===
+屏幕接口 | ESP32 IO
+SD_CS | GPIO 4
+CTP_INT | GPIO 5
+CTP_SDA | GPIO 6
+CTP_RST | GPIO 7
+CTP_SCL | GPIO 15
+SDO(MISO) | GPIO 16
+LED | GPIO 17
+SCK | GPIO 18
+SDI(MOSI) | GPIO 8
+LCD_RS | GPIO 3
+LCD_RST | GPIO 46
+LCD_CS | GPIO 9
+=== END TABLE ===
+[P:Normal] QMI8658A六轴运动传感器3轴陀螺仪/加速度计
+[P:Normal] 引脚说明
+=== TABLE 5 ===
+引脚名. | 功能描述
+VDD | 电源3.0V-5.0V
+GND | 地
+SCL | IIC 时钟线
+SDA | IIC 数据线
+XDA | IIC主数据，用于外接传感器
+XCL | IIC主时钟，用于外接传感器
+ADO | IIC地址
+INT1 | 中断数字输出（推挽或开漏）
+=== END TABLE ===
+=== TABLE 6 ===
+参数 | QHI8658A
+类别传感器类型 | 6轴IMU（加速度计+陀螺仪)
+工作温度范围 | -40°C至+85°C
+陀螺仪量程 | ±16/32/64/128/256/512/1024/2048°/s
+加速度计量程 | ±2/4/8/16 g
+max输出数据率 | 1000 Hz
+内置DSP | 无内置DSP
+FIFO容量 | 512 字节
+接口 | I²C/SPI
+姿态融合算法 | 不支持内置融合算法
+=== END TABLE ===
+[P:Normal] 无源蜂鸣器
+[P:Normal (Web)] 模块描述
+1 模块采用9012三极管驱动
+[P:Normal (Web)] 2 工作电压3.3V-5V
+6 设有固定螺栓孔，方便安装
+7 小板PCB尺寸：3.3cm * 1.3cm
+[P:Normal (Web)] 二模块接口说明（3线制）
+1 VCC 外接3.3V-5V电压（可以直接与5v单片机和3.3v单片机相连）
+2 GND 外接GND
+3 I/O 外接单片机IO口
+
+[IMAGES] 2
+   media/image2.jpeg
+   media/image1.webp

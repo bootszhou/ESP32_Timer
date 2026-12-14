@@ -1,0 +1,16 @@
+# PlatformIO 构建产物
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.vscode/.browse.c_cpp.db*
+.DS_Store
+Thumbs.db
+
+# 构建日志
+*.log
