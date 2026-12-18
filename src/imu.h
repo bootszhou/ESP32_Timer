@@ -42,6 +42,10 @@ public:
     // 上一次确认过的稳定朝向
     FaceDir stableFace() const { return _fake ? _fakeFace : _stableFace; }
 
+    // 屏幕朝上/朝下平放(重力落在 ±Z 轴主导)的稳定判定。
+    // 不是"四个计时面"之一: 计时中检测到它 → 暂停; 恢复立放 → 继续。
+    bool flatStable() const { return _fake ? _fakeFlat : _flatStable; }
+
     // 本帧是否产生了翻转事件
     FlipEvent pollEvent();
 
@@ -62,13 +66,17 @@ public:
     // (开跑/翻面重开/响铃/超时退出) 都能照常走一遍, 不需要真的翻设备。
     // 接上 IMU 之后在串口敲 'N' 关掉模拟即可, 逻辑代码完全没分叉。
     void setFakeFace(FaceDir f);   // 传 FACE_UNKNOWN 等价于 clearFake()
+    // 调试: 模拟/结束"屏幕朝上/朝下平放"。
+    // on=true 时保留当前的模拟面不变(平放不是面), 方便验证"恢复同一面 → 继续计时"。
+    void setFakeFlat(bool on);
     // ⚠️ 关模拟时必须把判定的朝向也清成 UNKNOWN。
     //    否则 #f2 之后关掉模拟, _stableFace 还残留 2 —— 而功能② 的
     //    FM_WAITING 只要"朝向已知"就自动开跑, 结果 IMU 根本没接,
     //    一进功能② 却开始倒计时数 10 分钟。这种残留状态最难排查。
     void clearFake() { _fake = false; _fakeFace = FACE_UNKNOWN;
                        _face = FACE_UNKNOWN; _stableFace = FACE_UNKNOWN;
-                       _candFace = FACE_UNKNOWN; _event = FLIP_NONE; }
+                       _candFace = FACE_UNKNOWN; _event = FLIP_NONE;
+                       _fakeFlat = false; _candFlat = false; _flatStable = false; }
     bool fakeOn() const { return _fake; }
 
 private:
@@ -76,6 +84,7 @@ private:
     bool     _ok         = false;
     bool     _fake       = false;   // 串口模拟朝向中
     FaceDir  _fakeFace   = FACE_UNKNOWN;  // begin() 成功置 true
+    bool     _fakeFlat   = false;   // 串口模拟平放中
     FaceDir  _face       = FACE_UNKNOWN;
     FaceDir  _stableFace = FACE_UNKNOWN;
     FlipEvent _event     = FLIP_NONE;
@@ -84,6 +93,10 @@ private:
     // 稳定性判定
     FaceDir  _candFace      = FACE_UNKNOWN;
     uint32_t _candSince     = 0;
+    // 平放(±Z 主导)稳定性判定
+    bool     _candFlat      = false;
+    bool     _flatStable    = false;
+    uint32_t _candFlatSince = 0;
 
     // 动作特征判定
     bool     _sawFreefall   = false;
@@ -92,6 +105,7 @@ private:
 
     void     _readRaw();
     FaceDir  _computeFace() const;
+    bool     _isFlat() const;
     void     _evalFlip();
 };
 
