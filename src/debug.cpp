@@ -546,6 +546,11 @@ static void lineCmd(const char* line) {
             if (app.mode() != MODE_FLIP) app.setMode(MODE_FLIP);
             app.handleTap(RING_CX, RING_CY);
             Serial.println("[DBG] 模拟内圈点击 (暂停/继续)");
+        } else if (sub == 'l') {
+            // 模拟"屏幕朝上/朝下平放": 保持当前模拟面不变
+            ui.freeze(false);
+            imu.setFakeFlat(arg != 0);
+            Serial.printf("[DBG] 模拟平放 %s\n", arg ? "开始" : "结束");
         } else if (sub == '?') {
             app.dumpState();
         } else if (sub == 'v') {
@@ -557,7 +562,7 @@ static void lineCmd(const char* line) {
             Serial.printf("[DBG] 功能② 5/10/30/60 分钟将按 1/%d 压缩, 即 %.1f/%.1f/%.0f/%.0f 秒\n",
                           arg, 300.0f * m, 600.0f * m, 1800.0f * m, 3600.0f * m);
         } else {
-            Serial.println("[DBG] #f<1-4> 朝向 | #f0 关闭 | #t<秒> 功能③ | #s 停止 | #p 内圈点击 | #v<N> 压缩");
+            Serial.println("[DBG] #f<1-4> 朝向 | #f0 关闭 | #l<0/1> 平放模拟 | #t<秒> 功能③ | #s 停止 | #p 内圈点击 | #v<N> 压缩");
         }
         return;
     }

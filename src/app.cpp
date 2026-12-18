@@ -45,12 +45,15 @@ void App::setMode(AppMode m) {
         // 重新进功能② 时虽然显示 WAITING, #? 里却还挂着上一轮的 600000ms。
         _flipDurMs = 0;
         _flipHold = false;      // 重新进入功能② 时恢复正常自动开跑
+        _flipPausedByFlat = false;
     }
     if (_mode == MODE_CUSTOM) {
         Buzzer::off();
         _customRunning  = false;
         _customRinging  = false;
         _customDoneWait = false;
+        _customFlatPaused = false;
+        _customPauseRemainMs = 0;
     }
 
     _mode = m;
@@ -71,9 +74,12 @@ void App::dumpState() {
                   (unsigned long)_flipDurMs, (int)imu.stableFace(),
                   (int)_flipHold);
     // 键名要唯一, 否则脚本按 'remain=' 抓会抓到最后一个(功能③那个)。
-    Serial.printf(" crun=%d cring=%d cwait=%d cset=%lus cremain=%lums",
+    Serial.printf(" crun=%d cring=%d cwait=%d cpause=%d cset=%lus cremain=%lums",
                   (int)_customRunning, (int)_customRinging, (int)_customDoneWait,
+                  (int)_customFlatPaused,
                   (unsigned long)_customSetSec, (unsigned long)customRemainMs());
+    Serial.printf(" flat=%d fpause=%d",
+                  (int)imu.flatStable(), (int)_flipPausedByFlat);
     Serial.printf(" speed=%.4f imu=%d fake=%d idle=%lums\n",
                   (double)_testSpeed, (int)imu.ready(), (int)imu.fakeOn(),
                   (unsigned long)idleMs());
@@ -131,6 +137,8 @@ void App::customStart() {
     _customRunning  = true;
     _customRinging  = false;
     _customDoneWait = false;
+    _customFlatPaused = false;
+    _customPauseRemainMs = 0;
     // 设置页静置久了会自动变暗/熄屏, 按"开始"必须把屏幕点亮
     if (!display.isAwake()) {
         display.backlightFadeTo(BL_BRIGHT_DEFAULT, 250);
@@ -143,14 +151,21 @@ void App::customStart() {
 
 void App::customPause() {
     if (!_customRunning) return;
-    uint32_t passed = millis() - _customStartAt;
-    uint32_t left   = (passed >= _customDurMs) ? 0 : (_customDurMs - passed);
+    uint32_t left;
+    if (_customFlatPaused) {
+        left = _customPauseRemainMs;
+    } else {
+        uint32_t passed = millis() - _customStartAt;
+        left = (passed >= _customDurMs) ? 0 : (_customDurMs - passed);
+    }
     // ⚠️ 必须夹到 10 秒下限。响铃中暂停时 left 是 0, 如果原样存进
     //    _customSetSec, 设置页会显示 00:00, 再点开始就立刻又响一次。
     uint32_t sec = (left + 999) / 1000;
     if (sec < 10) sec = 10;
     _customSetSec  = sec;
     _customRunning = false;
+    _customFlatPaused = false;
+    _customPauseRemainMs = 0;
     Buzzer::off();
     ui.countdownChanged();
     poke();
@@ -160,6 +175,8 @@ void App::customStop() {
     _customRunning  = false;
     _customRinging  = false;
     _customDoneWait = false;
+    _customFlatPaused = false;
+    _customPauseRemainMs = 0;
     Buzzer::off();
     _customSetSec = 300;
     ui.countdownChanged();
@@ -173,6 +190,8 @@ void App::customRestart() {
     _customRunning  = true;
     _customRinging  = false;
     _customDoneWait = false;
+    _customFlatPaused = false;
+    _customPauseRemainMs = 0;
     Buzzer::off();
     ui.countdownChanged();
     poke();
@@ -181,6 +200,7 @@ void App::customRestart() {
 
 uint32_t App::customRemainMs() const {
     if (!_customRunning) return 0;
+    if (_customFlatPaused) return _customPauseRemainMs;
     uint32_t passed = millis() - _customStartAt;
     return (passed >= _customDurMs) ? 0 : (_customDurMs - passed);
 }
@@ -339,6 +359,7 @@ void App::_holdFlipAtCurrentFace() {
     FaceDir f = imu.stableFace();
     if (f != FACE_UNKNOWN) _flipFace = f;
     _flipHold = true;
+    _flipPausedByFlat = false;
 }
 
 void App::handleTap(int16_t x, int16_t y) {
@@ -391,10 +412,13 @@ void App::handleTap(int16_t x, int16_t y) {
         if (_flipMode == FM_RUNNING) {
             // 暂停: 冻结剩余时间, 再点一次内圈接着跑 (不重置)
             _flipMode = FM_PAUSED;
+            _flipPausedByFlat = false;
             Buzzer::off();
             ui.countdownChanged();
             Serial.printf("[FLIP] 暂停, 剩余 %u ms\n", (unsigned)_flipRemain);
         } else if (_flipMode == FM_PAUSED) {
+            // 平放自动暂停期间, 点内圈不改变状态: 只有恢复立放/翻面才继续
+            if (_flipPausedByFlat) return;
             if (faceNow != FACE_UNKNOWN && faceNow != _flipFace) {
                 // 暂停期间翻到了别的面 → 按新面重新开始
                 _flipFace    = faceNow;
@@ -448,12 +472,13 @@ void App::_updateFlip() {
             if (face != FACE_UNKNOWN && face != _flipFace) _flipHold = false;
             break;
         }
-        if (face != FACE_UNKNOWN && dur > 0) {
+        if (face != FACE_UNKNOWN && dur > 0 && !imu.flatStable()) {
             _flipFace    = face;
             _flipStartAt = now;
             _flipDurMs   = dur;
             _flipRemain  = dur;
             _flipMode    = FM_RUNNING;
+            _flipPausedByFlat = false;
             // 等待态可能已经自动降亮度/熄屏(见 _updateIdleDim), 开跑必须点亮:
             // 否则用户翻了个面, 屏幕一片黑, 以为没反应。
             if (!display.isAwake()) {
@@ -468,6 +493,17 @@ void App::_updateFlip() {
     }
 
     case FM_RUNNING: {
+        // 0) 屏幕朝上/朝下平放 → 暂停; 恢复立(或其它已知面) → 继续/按新面重开
+        if (imu.flatStable()) {
+            uint32_t passed = now - _flipStartAt;
+            _flipRemain = (passed >= _flipDurMs) ? 0 : (_flipDurMs - passed);
+            _flipPausedByFlat = true;
+            _flipMode = FM_PAUSED;
+            Buzzer::off();
+            ui.countdownChanged();
+            Serial.printf("[FLIP] 屏幕朝上/朝下, 暂停, 剩余 %u ms\n", (unsigned)_flipRemain);
+            break;
+        }
         // 1) 翻面 → 按新朝向重开
         if (face != FACE_UNKNOWN && face != _flipFace) {
             uint32_t dur = _faceDurMs(face);
@@ -499,6 +535,30 @@ void App::_updateFlip() {
     }
 
     case FM_PAUSED: {
+        if (_flipPausedByFlat) {
+            // 平放暂停: 仍平放着就继续等; 一旦恢复成非平放的已知面:
+            //   同一面 → 从冻结的剩余时间继续
+            //   换了别的面 → 按新面重新开始(与手动暂停期间翻面的规则一致)
+            if (imu.flatStable()) break;
+            if (face == FACE_UNKNOWN) break;
+            _flipPausedByFlat = false;
+            if (face != _flipFace) {
+                uint32_t dur = _faceDurMs(face);
+                _flipFace    = face;
+                _flipStartAt = now;
+                _flipDurMs   = dur;
+                _flipRemain  = dur;
+                Serial.printf("[FLIP] 平放恢复后换面, 重开 %u 分钟 (face=%d)\n",
+                              FACE_MINUTES[face], (int)face);
+            } else {
+                _flipStartAt = now - (_flipDurMs - _flipRemain);
+                Serial.printf("[FLIP] 平放恢复, 继续计时, 剩余 %u ms\n",
+                              (unsigned)_flipRemain);
+            }
+            _flipMode = FM_RUNNING;
+            ui.countdownChanged();
+            break;
+        }
         // 暂停时翻到别的面 → 直接按新面重新开始
         if (face != FACE_UNKNOWN && face != _flipFace) {
             uint32_t dur = _faceDurMs(face);
@@ -515,6 +575,7 @@ void App::_updateFlip() {
     }
 
     case FM_RINGING: {
+        // 响铃中平放不算暂停: 响铃必须响完, 否则会漏掉闹铃
         // 响铃中翻面 → 立即开始新计时
         if (face != FACE_UNKNOWN && face != _flipFace) {
             Buzzer::off();
@@ -573,6 +634,27 @@ void App::_updateCustom() {
     uint32_t now = millis();
 
     if (_customRunning && !_customRinging) {
+        // 屏幕朝上/朝下平放 → 暂停(冻结剩余时间); 恢复立放 → 继续
+        if (_customFlatPaused) {
+            if (!imu.flatStable()) {
+                _customStartAt = now - (_customDurMs - _customPauseRemainMs);
+                _customFlatPaused = false;
+                _customPauseRemainMs = 0;
+                ui.countdownChanged();
+                Serial.printf("[CUSTOM] 平放恢复, 继续计时, 剩余 %u ms\n",
+                              (unsigned)(_customDurMs - (now - _customStartAt)));
+            }
+            return;
+        }
+        if (imu.flatStable()) {
+            uint32_t passed = now - _customStartAt;
+            _customPauseRemainMs = (passed >= _customDurMs) ? 0 : (_customDurMs - passed);
+            _customFlatPaused = true;
+            ui.countdownChanged();
+            Serial.printf("[CUSTOM] 屏幕朝上/朝下, 暂停, 剩余 %u ms\n",
+                          (unsigned)_customPauseRemainMs);
+            return;
+        }
         if (now - _customStartAt >= _customDurMs) {
             _customRinging = true;
             _customRingAt  = now;
