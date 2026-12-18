@@ -853,11 +853,9 @@ void Ui::_renderCustom(bool full) {
         if (full || rs != _lastRemainS) {
             _lastRemainS = rs;
             bool ringing = app.customRinging();
-            bool flatPaused = app.customFlatPaused();
-            const char* st = (app.customDoneWait() || ringing) ? "时间到"
-                             : (flatPaused ? "已暂停" : "点击暂停");
+            const char* st = (app.customDoneWait() || ringing) ? "时间到" : "点击暂停";
             _drawTimerPage(app.customRemainMs(), app.customDurationMs(), ringing,
-                           st, flatPaused, COL_FG_DIM, full);
+                           st, false, 0, full);
         }
     } else {
         _renderCustomSetup(full);

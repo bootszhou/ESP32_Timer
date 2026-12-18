@@ -41,8 +41,6 @@ public:
     uint32_t flipDurationMs() const;
     uint32_t flipRemainMs()  const { return _flipRemain; }
     FaceDir  flipFace()      const { return _flipFace; }
-    // 是否因为屏幕朝上/朝下平放而自动暂停 (区别于手动点内圈暂停)
-    bool     flipFlatPaused() const { return _flipPausedByFlat; }
 
     // ---------- 功能③ ----------
     uint32_t customSetSeconds() const { return _customSetSec; }
@@ -56,7 +54,6 @@ public:
     bool     customRunning()    const { return _customRunning; }
     bool     customRinging()    const { return _customRinging; }
     bool     customDoneWait()   const { return _customDoneWait; }
-    bool     customFlatPaused() const { return _customFlatPaused; }
     uint32_t customRemainMs()   const;
     uint32_t customDurationMs() const { return _customDurMs; }
 
@@ -91,7 +88,6 @@ private:
     // 用户手动取消(点屏)后置 true: 在"朝向再变一次"之前不再自动开跑,
     // 否则 FM_WAITING 一看到已知朝向就立刻重开, 用户根本停不下来。
     bool     _flipHold      = false;
-    bool     _flipPausedByFlat = false;   // 平放暂停(恢复立放自动继续)
     uint32_t _flipStartAt   = 0;
     uint32_t _flipRingAt    = 0;
     uint32_t _flipExitAt    = 0;
@@ -107,8 +103,6 @@ private:
     uint32_t _customRingAt  = 0;
     bool     _customDoneWait= false;
     uint32_t _customExitAt  = 0;
-    bool     _customFlatPaused  = false;  // 平放暂停(恢复立放自动继续)
-    uint32_t _customPauseRemainMs = 0;    // 平放暂停时冻结的剩余毫秒
 
     float _testSpeed = 1.0f;   // 调试倍率, 1.0 = 正常
     uint32_t _faceDurMs(FaceDir f) const;

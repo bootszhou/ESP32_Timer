@@ -164,17 +164,6 @@ FaceDir Imu::_computeFace() const {
     return FACE_UNKNOWN;
 }
 
-bool Imu::_isFlat() const {
-    if (_d.norm < 0.1f) return false;   // 失重/自由落体
-    float nx = _d.ax / _d.norm;
-    float ny = _d.ay / _d.norm;
-    float nz = _d.az / _d.norm;
-    float ax = fabsf(nx), ay = fabsf(ny), az = fabsf(nz);
-    // 屏幕朝上 / 朝下都是 Z 轴绝对主导。朝上朝下是 ±z 的符号差别,
-    // 两者都要暂停计时, 所以这里只判绝对值, 不区分符号。
-    return az > FLIP_AXIS_THRESHOLD && az >= ax && az >= ay;
-}
-
 void Imu::_evalFlip() {
     uint32_t now = millis();
 
@@ -212,16 +201,6 @@ void Imu::_evalFlip() {
     }
     // 注意: 朝向变 UNKNOWN 不立即清 _face, 避免翻转过程中闪烁
 
-    // ---------- 2b. 平放/扣放(屏幕朝上/朝下) 的稳定判定 ----------
-    // 与面朝向同一套 300ms 稳定窗口, 滤掉翻转过程中短暂经过水平面的抖动。
-    bool flatNow = _isFlat();
-    if (flatNow != _candFlat) {
-        _candFlat      = flatNow;
-        _candFlatSince = now;
-    } else if ((now - _candFlatSince) >= FLIP_STABLE_MS) {
-        _flatStable = _candFlat;
-    }
-
     (void)_freefallAt;
     (void)_sawFreefall;
 }
@@ -241,22 +220,9 @@ void Imu::setFakeFace(FaceDir f) {
     _fakeFace     = f;
     _face         = f;
     _stableFace   = f;
-    _fakeFlat     = false;
     // 顺手标一个"刚动过": 功能③ 响铃后的"拿起重开"和息屏唤醒都靠它
     _lastMotionAt = millis();
     Serial.printf("[IMU] 朝向模拟 face=%d (%u 分钟)\n", (int)f, FACE_MINUTES[f]);
-}
-
-void Imu::setFakeFlat(bool on) {
-    _fakeFlat = on;
-    if (on) {
-        _fake         = true;   // 模拟期间不碰 I2C
-        _lastMotionAt = millis();
-        Serial.printf("[IMU] 朝向模拟: 平放(屏幕朝上/朝下), face 保持 %d\n",
-                      (int)_fakeFace);
-    } else {
-        Serial.println("[IMU] 模拟平放结束");
-    }
 }
 
 void Imu::update() {
@@ -280,8 +246,8 @@ FlipEvent Imu::pollEvent() {
 }
 
 void Imu::dump() {
-    Serial.printf("[IMU] a=(%+.2f,%+.2f,%+.2f)g |a|=%.2fg  g=(%+.0f,%+.0f,%+.0f)dps  face=%d stable=%d flat=%d\n",
+    Serial.printf("[IMU] a=(%+.2f,%+.2f,%+.2f)g |a|=%.2fg  g=(%+.0f,%+.0f,%+.0f)dps  face=%d stable=%d\n",
                   _d.ax, _d.ay, _d.az, _d.norm,
                   _d.gx, _d.gy, _d.gz,
-                  (int)_face, (int)_stableFace, (int)flatStable());
+                  (int)_face, (int)_stableFace);
 }
