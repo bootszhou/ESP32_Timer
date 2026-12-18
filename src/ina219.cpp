@@ -25,32 +25,56 @@ static float    s_v     = 0.0f;
 static float    s_a     = 0.0f;
 static uint32_t s_lastMs = 0;
 
+static TwoWire& bus() { return Wire1; }   // INA219 用第二路 I2C, 不和触摸/IMU 抢 5/7
+
 static bool write16(uint8_t reg, uint16_t val) {
-    Wire.beginTransmission(s_addr);
-    Wire.write(reg);
-    Wire.write((uint8_t)(val >> 8));
-    Wire.write((uint8_t)(val & 0xFF));
-    return Wire.endTransmission() == 0;
+    bus().beginTransmission(s_addr);
+    bus().write(reg);
+    bus().write((uint8_t)(val >> 8));
+    bus().write((uint8_t)(val & 0xFF));
+    return bus().endTransmission() == 0;
 }
 
 static bool read16(uint8_t reg, uint16_t& out) {
-    Wire.beginTransmission(s_addr);
-    Wire.write(reg);
-    if (Wire.endTransmission(false) != 0) return false;
-    if (Wire.requestFrom((int)s_addr, 2) != 2) return false;
-    out = (uint16_t)((Wire.read() << 8) | Wire.read());
+    bus().beginTransmission(s_addr);
+    bus().write(reg);
+    if (bus().endTransmission(false) != 0) return false;
+    if (bus().requestFrom((int)s_addr, 2) != 2) return false;
+    out = (uint16_t)((bus().read() << 8) | bus().read());
     return true;
 }
 
 bool begin() {
     s_ok = false;
     s_addr = 0;
-    for (uint8_t a = 0x40; a <= 0x45; a++) {
+    Wire1.begin(BAT_I2C_SDA, BAT_I2C_SCL, 400000);
+    Serial.printf("[INA219] I2C1 SDA=%d SCL=%d @400kHz\n", BAT_I2C_SDA, BAT_I2C_SCL);
+    uint8_t foundAddr = 0;
+    uint16_t foundId = 0;
+    for (uint8_t a = 0x40; a <= 0x4F; a++) {
         s_addr = a;
-        uint16_t id = 0;
-        if (read16(0xFE, id) && id == 0x399F) { s_ok = true; break; }
+        uint16_t cfg = 0, idFE = 0, idFF = 0;
+        if (!read16(0x00, cfg)) continue;
+        read16(0xFE, idFE);
+        read16(0xFF, idFF);
+        Serial.printf("[INA219] 0x%02X: cfg=0x%04X idFE=0x%04X idFF=0x%04X\n",
+                      a, cfg, idFE, idFF);
+        if (cfg == 0x399F) { s_ok = true; break; }        // INA219 上电默认配置
+        if (!foundId) { foundAddr = a; foundId = (idFE ? idFE : cfg); }
     }
-    if (!s_ok) { s_addr = 0; return false; }
+    if (!s_ok) {
+        if (foundId == 0x5449) {
+            Serial.println("[INA219] 发现 INA226/INA260 系列 (0xFE=0x5449), 本驱动暂不支持 —— 告诉我, 我加");
+        } else if (foundId) {
+            Serial.printf("[INA219] 0x%02X 有设备但配置/ID=0x%04X, 不认识 (INA219 期望 cfg=0x399F)\n",
+                          foundAddr, foundId);
+        } else {
+            Serial.printf("[INA219] 总线上 0x40~0x4F 没有设备 —— 检查 Vcc(3.3V)/GND/SDA(%d)/SCL(%d)\n",
+                          BAT_I2C_SDA, BAT_I2C_SCL);
+        }
+        s_addr = 0;
+        return false;
+    }
 
     if (!write16(0x00, 0x399F)) { s_ok = false; s_addr = 0; return false; }
 

@@ -233,7 +233,10 @@ static void cmd(char c) {
                       (int)TP_SWAP_XY, (int)TP_MIRROR_X, (int)TP_MIRROR_Y);
         break;
 
-    case 'z': Buzzer::beep(300); Serial.println("[DBG] 提示音 300ms (功放)"); break;
+    case 'z':
+        Audio::alarmOn(2200);        // 铃声1 一遍 (2.04s), 自动停
+        Serial.println("[DBG] 铃声1_晨光琶音 一遍 (2.04s)");
+        break;
     case 'Z':
         Audio::alarmOn(5000);        // 5 秒后自动停
         Serial.println("[DBG] 闹铃 5s (功放), 再敲 z 可提前停");
@@ -426,6 +429,13 @@ static void cmd(char c) {
         for (uint8_t a = 1; a < 127; a++) {
             Wire.beginTransmission(a);
             if (Wire.endTransmission() == 0) Serial.printf("  设备 0x%02X\n", a);
+        }
+        // INA219 在第二路 I2C1 上，一并扫一下方便接线排查
+        Serial.printf("[DBG] I2C1 扫描 SDA=%d SCL=%d @400 kHz\n",
+                      BAT_I2C_SDA, BAT_I2C_SCL);
+        for (uint8_t a = 1; a < 127; a++) {
+            Wire1.beginTransmission(a);
+            if (Wire1.endTransmission() == 0) Serial.printf("  I2C1 设备 0x%02X\n", a);
         }
         break;
     }

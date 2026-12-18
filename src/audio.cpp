@@ -14,6 +14,7 @@
  */
 #include "audio.h"
 #include "config.h"
+#include "ringtone_data.h"
 
 #include <Arduino.h>
 #include <driver/i2s.h>
@@ -275,33 +276,17 @@ void silence(uint16_t ms) {
 }
 
 // ---------------- 闹铃 ----------------
-// 铃声 "晨光琶音": 大调琶音上行 (G5-C6-E6-G6) + 高一级作答 (A5-D6-F6-A6),
-// 2.04s 一循环。整张表是天然无缝循环的 —— 结尾那步留了静音间隔。
-//
-// ⚠️ 这张表和下面的音色表必须和 tools/gen_ringtones.py 里的 R1 保持一致:
-//    电脑上试听的 "铃声1_晨光琶音.wav" 就是用同一套公式算出来的,
-//    改一边就得改另一边, 否则板子上和试听会不一样。
-//
-// 相比原来的纯正弦硬切: 每个音带 2/3 次整数谐波 + 指数衰减包络,
-// 音色是钟/弹拨, 不是电子蜂鸣器; 音符之间不再"咔"一声。
+// 铃声 = "铃声小样/铃声1_晨光琶音.wav" 的原始采样 (src/ringtone_data.h,
+// 44.1kHz 单声道 16bit, 峰值归一化到 32000, 共 2.04s, 尾部自带静音)。
+// 直接按采样播放, 板上听到的和在电脑上试听的完全是同一个声音。
+// 循环点正好落在静音尾巴上, 首尾相接不会"咔"。
 enum : uint8_t { VOICE_PLUCK = 0, VOICE_BELL, VOICE_SOFT, VOICE_COUNT };
 
 struct Note  { uint16_t hz; uint16_t ms; uint8_t voice; };   // hz=0 = 静音间隔
 struct Voice { float h2, h3, tauRatio; uint8_t attMs; };
 
-static const Note kAlarm[] = {
-    {  784, 120, VOICE_PLUCK },   // G5
-    { 1047, 120, VOICE_PLUCK },   // C6
-    { 1319, 120, VOICE_PLUCK },   // E6
-    { 1568, 340, VOICE_BELL  },   // G6  ← 琶音顶点用钟声收尾
-    {    0, 220, VOICE_SOFT  },   // 停
-    {  880, 120, VOICE_PLUCK },   // A5
-    { 1175, 120, VOICE_PLUCK },   // D6
-    { 1397, 120, VOICE_PLUCK },   // F6
-    { 1760, 340, VOICE_BELL  },   // A6
-    {    0, 420, VOICE_SOFT  },   // 停
-};
-static const int kAlarmSteps = (int)(sizeof(kAlarm) / sizeof(kAlarm[0]));
+// 试听 WAV 的原始峰值 1.083 (叠加谐波后), 归一化到满幅的系数
+static const float kAlarmNorm = 0.9232962f;
 
 static const Voice kVoice[VOICE_COUNT] = {
     //  h2      h3     tau/时长   起音ms
@@ -310,8 +295,6 @@ static const Voice kVoice[VOICE_COUNT] = {
     { 0.16f, 0.04f,   0.90f,      20 },   // SOFT  柔和: 闷、起音慢
 };
 
-// 表内原始峰值 = 1.083, 归一化到满幅 —— 和试听 WAV 同一个响度
-static const float kAlarmNorm = 0.9232962f;
 
 // 单个音符的发声器。
 // 用正交振荡器维护当前相位的 sin/cos, 谐波靠三角恒等式推出来:
@@ -383,13 +366,13 @@ static inline float oscNext(Osc& o) {
     return v * g;
 }
 
-enum : uint8_t { RING_IDLE = 0, RING_MELODY, RING_BLIP };
+enum : uint8_t { RING_IDLE = 0, RING_PCM, RING_BLIP };
 
 static uint8_t  s_ringMode   = RING_IDLE;
 static uint32_t s_ringEnd    = 0;      // 0 = 不限时
-static int      s_step       = 0;
-static Osc      s_osc;                 // 当前正在发的音
-static float    s_ringAmp    = 0.0f;
+static uint32_t s_pcmPos     = 0;      // 铃声采样播放位置
+static int16_t  s_pcmLast    = 0;      // 淡出用
+static Osc      s_osc;                 // 提示音(BLIP)用的发声器
 static int16_t  s_lastSample = 0;
 static uint8_t  s_alarmVol   = AUDIO_ALARM_VOLUME;
 
@@ -397,15 +380,21 @@ static inline int32_t ampOfPercent(uint8_t pct) {
     return (int32_t)(32767.0f * 0.70f * (pct / 100.0f));
 }
 
-// 逐帧产一个样本; 步进/循环都在这里, 不阻塞
-static int32_t nextRingSample() {
-    while (s_osc.pos >= s_osc.len) {
-        if (s_ringMode == RING_BLIP) { s_ringMode = RING_IDLE; return 0; }
-        s_step = (s_step + 1) % kAlarmSteps;
-        oscStart(s_osc, kAlarm[s_step]);
-    }
+// 每遍循环首尾各 10ms 淡入/淡出 (尾巴本来就是静音, 双保险)
+static inline float pcmEnv(uint32_t pos) {
+    const uint32_t fade = (uint32_t)(AUDIO_TX_RATE / 100);
+    if (pos < fade) return (float)pos / (float)fade;
+    uint32_t tail = kRingtoneLen - 1 - pos;
+    if (tail < fade) return (float)tail / (float)fade;
+    return 1.0f;
+}
 
-    int32_t v = (int32_t)(oscNext(s_osc) * s_ringAmp);
+// 提示音(BLIP): 逐采样合成, 音符发完返回 0 并自动转 IDLE
+static int32_t nextBlipSample() {
+    if (s_ringMode != RING_BLIP) return 0;
+    if (s_osc.pos >= s_osc.len) { s_ringMode = RING_IDLE; return 0; }
+
+    int32_t v = (int32_t)(oscNext(s_osc) * kAlarmNorm * ampOfPercent(AUDIO_BLIP_VOLUME));
     if (v > 32767)  v = 32767;
     if (v < -32768) v = -32768;
     s_lastSample = (int16_t)v;
@@ -414,18 +403,14 @@ static int32_t nextRingSample() {
 
 void setAlarmVolume(uint8_t percent) {
     s_alarmVol = (percent > 100) ? 100 : percent;
-    if (s_ringMode == RING_MELODY) s_ringAmp = ampOfPercent(s_alarmVol) * kAlarmNorm;
 }
 
 void alarmOn(uint32_t ms) {
     if (!s_txReady) return;
-    s_ringMode = RING_MELODY;
+    s_ringMode = RING_PCM;
     s_ringEnd  = (ms == 0) ? 0 : (millis() + ms);
-    s_step     = kAlarmSteps - 1;     // 下一次 nextRingSample 从第 0 步开始
-    s_osc.len  = 0;                   // len=0 让上面那个 while 立刻选第一步
-    s_osc.pos  = 0;
-    s_ringAmp  = ampOfPercent(s_alarmVol) * kAlarmNorm;
-    s_lastSample = 0;
+    s_pcmPos   = 0;
+    s_pcmLast  = 0;
 }
 
 void blip(uint16_t ms) {
@@ -434,7 +419,7 @@ void blip(uint16_t ms) {
     s_ringMode = RING_BLIP;
     s_ringEnd  = 0;
     oscStart(s_osc, n);
-    s_ringAmp  = ampOfPercent(AUDIO_BLIP_VOLUME) * kAlarmNorm;
+    s_osc.env  = 1.0f;
     s_lastSample = 0;
 }
 
@@ -446,9 +431,10 @@ void alarmOff() {
 
     // 10ms 淡出, 免得"啪"一声
     const size_t fade = (size_t)AUDIO_TX_RATE / 100;
+    const int16_t last = (s_ringMode == RING_PCM) ? s_pcmLast : s_lastSample;
     for (size_t i = 0; i < (size_t)CHUNK_FRAMES; i++) {
         int16_t v = 0;
-        if (i < fade) v = (int16_t)((int32_t)s_lastSample * (int32_t)(fade - i) / (int32_t)fade);
+        if (i < fade) v = (int16_t)((int32_t)last * (int32_t)(fade - i) / (int32_t)fade);
         s_txBuf[i * 2 + 0] = v;
         s_txBuf[i * 2 + 1] = v;
     }
@@ -456,10 +442,10 @@ void alarmOff() {
 
     s_ringMode   = RING_IDLE;
     s_ringEnd    = 0;
-    s_step       = 0;
     s_osc.pos    = 0;
     s_osc.len    = 0;
     s_lastSample = 0;
+    s_pcmLast    = 0;
 }
 
 void update() {
@@ -471,17 +457,43 @@ void update() {
         return;
     }
 
-    // 每次最多喂 2 块 (≈23ms), 写满就返回 —— 绝不阻塞主循环
-    for (int k = 0; k < 2 && s_ringMode != RING_IDLE; k++) {
+    // 铃声采样: 每次最多喂 2 块 (≈23ms); DMA 满(written==0)就下次再来
+    if (s_ringMode == RING_PCM) {
+        const int32_t amp = ampOfPercent(s_alarmVol);
+        for (int k = 0; k < 2; k++) {
+            uint32_t pos = s_pcmPos;
+            for (size_t i = 0; i < (size_t)CHUNK_FRAMES; i++) {
+                int32_t v = (int32_t)((float)kRingtone[pos] * pcmEnv(pos) *
+                                      (float)amp / 32768.0f);
+                if (v > 32767)  v = 32767;
+                if (v < -32768) v = -32768;
+                s_txBuf[i * 2 + 0] = (int16_t)v;
+                s_txBuf[i * 2 + 1] = (int16_t)v;
+                s_pcmLast = (int16_t)v;
+                if (++pos >= kRingtoneLen) pos = 0;
+            }
+            size_t written = 0;
+            esp_err_t err = i2s_write(I2S_NUM_0, s_txBuf,
+                                      CHUNK_FRAMES * 2 * sizeof(int16_t),
+                                      &written, 0);      // 超时 0 = 不阻塞
+            if (err != ESP_OK || written == 0) return;
+            s_pcmPos = pos;
+            if (written < CHUNK_FRAMES * 2 * sizeof(int16_t)) return;
+        }
+        return;
+    }
+
+    // 提示音(BLIP): 逐采样合成
+    for (int k = 0; k < 2 && s_ringMode == RING_BLIP; k++) {
         for (size_t i = 0; i < (size_t)CHUNK_FRAMES; i++) {
-            int16_t v = (int16_t)nextRingSample();
+            int16_t v = (int16_t)nextBlipSample();
             s_txBuf[i * 2 + 0] = v;
             s_txBuf[i * 2 + 1] = v;
         }
         size_t written = 0;
         esp_err_t err = i2s_write(I2S_NUM_0, s_txBuf,
                                   CHUNK_FRAMES * 2 * sizeof(int16_t),
-                                  &written, 0);          // 超时 0 = 不阻塞
+                                  &written, 0);
         if (err != ESP_OK || written == 0) break;
     }
 }

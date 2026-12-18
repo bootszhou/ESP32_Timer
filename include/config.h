@@ -195,6 +195,11 @@
 // ---- INA219 (电池侧实测) ----
 #define BAT_SHUNT_OHMS       0.1f    // 模块 R100 = 0.1Ω; 0.02Ω 版改成 0.02
 
+// INA219 单独挂第二路 I2C (Wire1): 主总线 GPIO5/7 已被触摸+IMU 占满
+// 注意避开音频/SD/按键/触摸等已用脚, 11/21 在 S3 上均为普通 GPIO
+#define BAT_I2C_SDA          11
+#define BAT_I2C_SCL          21
+
 // ==================== 时钟 ====================
 #define NTP_SERVER1     "ntp.aliyun.com"
 #define NTP_SERVER2     "ntp1.aliyun.com"

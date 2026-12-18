@@ -126,13 +126,15 @@ ESP32 GND ──●──┬── MAX98357A GND
 | VIN- | 扩展板 DC 正极 | 把电池正极线剪断串进去 |
 | Vcc | 3.3V | ⚠️ 不能 5V（模块上拉到 Vcc，5V 会打到 IO） |
 | GND | 共地 | |
-| SDA | GPIO5 | 与触摸/IMU 共总线 |
-| SCL | GPIO7 | |
-| A0/A1 | 默认 | 地址 0x40，驱动自动扫 0x40~0x45 |
+| SDA | **GPIO11** | 独立第二路 I2C1（主总线 5/7 已被触摸/IMU 占满） |
+| SCL | **GPIO21** | |
+| A0/A1 | 无此引脚 | 固定地址 0x40，驱动自动扫 0x40~0x4F |
 
 ```c
 // include/config.h
 #define BAT_SHUNT_OHMS  0.1f     // R100 = 0.1Ω; 0.02Ω 版改成 0.02
+#define BAT_I2C_SDA     11       // INA219 专用 I2C1
+#define BAT_I2C_SCL     21
 ```
 
 串口 `j` 打印实测 电压/电流/功率/已用能量；`J` 充满后归零。
