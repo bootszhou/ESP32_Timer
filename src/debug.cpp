@@ -435,10 +435,19 @@ static void cmd(char c) {
     case 'h': help(); break;
 
     case 'j': {
-        Serial.printf("[BATT] 估算 %u%%  已用 %lu/%lu mWh  剩余约 %lu 分钟\n",
-                      Battery::percent(), (unsigned long)Battery::usedMWh(),
-                      (unsigned long)BAT_CAPACITY_MWH,
-                      (unsigned long)Battery::remainMin());
+        if (Battery::hasSensor()) {
+            Serial.printf("[BATT] 实测 %.2fV %.3fA %.2fW | 已用 %lu/%lu mWh | %u%% | 剩余约 %lu 分钟\n",
+                          Battery::volts(), Battery::amps(), Battery::watts(),
+                          (unsigned long)Battery::usedMWh(),
+                          (unsigned long)BAT_CAPACITY_MWH,
+                          Battery::percent(),
+                          (unsigned long)Battery::remainMin());
+        } else {
+            Serial.printf("[BATT] 估算 %u%%  已用 %lu/%lu mWh  剩余约 %lu 分钟 (未接 INA219)\n",
+                          Battery::percent(), (unsigned long)Battery::usedMWh(),
+                          (unsigned long)BAT_CAPACITY_MWH,
+                          (unsigned long)Battery::remainMin());
+        }
         break;
     }
     case 'J':

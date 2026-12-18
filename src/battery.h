@@ -1,13 +1,12 @@
 /**
  * ============================================================
- *  battery.h — 电池电量估算 (软件模型, 无采样硬件)
+ *  battery.h — 电池电量 (INA219 实测优先, 无传感器时功耗模型)
  * ============================================================
- *  供电链路: 9V 锂电池 → DC2.1 → 扩展板 buck(0.9) → 5V 轨
- *  硬件没有电量检测通道, 所以按"状态功耗模型 + 时间累加"估算:
+ *  有 INA219 (ina219.h): 直接测电池侧 V/I, usedMWh += V×I×dt。
+ *  没有 INA219: 按状态功耗模型估算 (旧方案):
  *     usedMWh += (5V功率 / buck效率) × dt
- *  负载状态: 背光占空比 (display.backlightDuty())、WiFi 连接、
- *            功放放音 (Audio::alarmActive() + Audio::volume())。
- *  NVS 掉电保存; 无充电检测 → 充满电池后调用 markFull() 归零。
+ *  两种模式都基于同一"已用能量"累计 + NVS 掉电保存;
+ *  无充电检测 → 充满电池后调用 markFull() 归零 (串口 'J')。
  * ============================================================
  */
 #pragma once
@@ -26,5 +25,11 @@ void markFull();               // 充满后归零 (串口 'J')
 
 // 由主循环告知当前负载
 void setLoad(bool wifiOn, bool audioOn, uint8_t backlightDuty, uint8_t volume);
+
+// 实测接口 (仅 hasSensor() 为 true 时有效)
+bool  hasSensor();
+float volts();                 // 电池电压 V
+float amps();                  // 电池电流 A
+float watts();                 // 功率 W
 
 }  // namespace Battery

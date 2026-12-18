@@ -9,8 +9,10 @@
  */
 #include "battery.h"
 #include "config.h"
+#include "ina219.h"
 #include <Arduino.h>
 #include <Preferences.h>
+#include <math.h>
 
 namespace Battery {
 
@@ -24,6 +26,7 @@ static bool     s_wifiOn  = false;
 static bool     s_audioOn = false;
 static uint8_t  s_blDuty  = BL_BRIGHT_DEFAULT;
 static uint8_t  s_volume  = 50;
+static bool     s_sensor  = false;   // INA219 已就绪 → 走实测
 
 // 5V 轨电流模型 (mA)
 static float railMAmps() {
@@ -43,9 +46,19 @@ void begin() {
     s_saveMs = s_lastMs;
     s_ready  = true;
 
-    Serial.printf("[BATT] 电量估算: %u%%  (已用 %lu / %lu mWh)\n",
-                  percent(), (unsigned long)s_usedMWh,
-                  (unsigned long)BAT_CAPACITY_MWH);
+    // 先试 INA219; 没有就退回功耗模型
+    s_sensor = Ina219::begin();
+    if (s_sensor) {
+        Ina219::update(millis());
+        Serial.printf("[BATT] INA219 实测模式: %.2fV %.3fA  | 已用 %lu/%lu mWh (%u%%)\n",
+                      Ina219::volts(), Ina219::amps(),
+                      (unsigned long)s_usedMWh, (unsigned long)BAT_CAPACITY_MWH,
+                      percent());
+    } else {
+        Serial.printf("[BATT] 无电流检测, 功耗模型估算: %u%%  (已用 %lu / %lu mWh)\n",
+                      percent(), (unsigned long)s_usedMWh,
+                      (unsigned long)BAT_CAPACITY_MWH);
+    }
 }
 
 void setLoad(bool wifiOn, bool audioOn, uint8_t backlightDuty, uint8_t volume) {
@@ -66,8 +79,16 @@ void update(uint32_t nowMs) {
     }
     s_lastMs = nowMs;
 
-    // 电池侧功率 (mW) = 5V 轨功率 / buck 效率
-    float mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
+    // 电池侧功率 (mW): 有传感器用实测 V×I, 否则用 5V 轨模型 / buck 效率
+    float mW;
+    if (s_sensor) {
+        Ina219::update(nowMs);
+        // 方向接反时电流为负, 取绝对值继续累计
+        mW = fabsf(Ina219::amps()) * Ina219::volts() * 1000.0f;
+        if (Ina219::volts() < 1.0f) mW = 0.0f;   // 读不到电压(未接线)不累计
+    } else {
+        mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
+    }
     s_usedMWh += (uint32_t)(mW * (dt / 3600000.0f) + 0.5f);
     if (s_usedMWh > BAT_CAPACITY_MWH) s_usedMWh = BAT_CAPACITY_MWH;
 
@@ -91,7 +112,13 @@ uint32_t usedMWh() { return s_usedMWh; }
 
 uint32_t remainMin() {
     if (!s_ready || s_usedMWh >= BAT_CAPACITY_MWH) return 0;
-    float mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
+    float mW;
+    if (s_sensor) {
+        mW = fabsf(Ina219::amps()) * Ina219::volts() * 1000.0f;
+        if (mW < 1.0f) return 0;    // 电流≈0 时剩余时间无意义
+    } else {
+        mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
+    }
     if (mW <= 0.0f) return 0;
     float minutes = ((float)(BAT_CAPACITY_MWH - s_usedMWh) / mW) * 60.0f;
     return (uint32_t)minutes;
@@ -101,5 +128,10 @@ void markFull() {
     s_usedMWh = 0;
     save();
 }
+
+bool  hasSensor() { return s_sensor; }
+float volts()     { return s_sensor ? Ina219::volts() : 0.0f; }
+float amps()      { return s_sensor ? Ina219::amps()  : 0.0f; }
+float watts()     { return s_sensor ? Ina219::watts() : 0.0f; }
 
 }  // namespace Battery

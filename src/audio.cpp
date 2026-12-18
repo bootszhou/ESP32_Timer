@@ -275,26 +275,123 @@ void silence(uint16_t ms) {
 }
 
 // ---------------- 闹铃 ----------------
-// 一段上升三音 (C6-E6-G6), 每遍约 1.16s, 循环。
-// 想换铃声只改这两张表, 时长单位 ms, hz=0 表示静音间隔。
-static const uint16_t kAlarmHz[] = { 1047, 0, 1319, 0, 1568, 0 };
-static const uint16_t kAlarmMs[] = {  140, 90,  140, 90,  180, 520 };
-static const int      kAlarmSteps = (int)(sizeof(kAlarmHz) / sizeof(kAlarmHz[0]));
+// 铃声 "晨光琶音": 大调琶音上行 (G5-C6-E6-G6) + 高一级作答 (A5-D6-F6-A6),
+// 2.04s 一循环。整张表是天然无缝循环的 —— 结尾那步留了静音间隔。
+//
+// ⚠️ 这张表和下面的音色表必须和 tools/gen_ringtones.py 里的 R1 保持一致:
+//    电脑上试听的 "铃声1_晨光琶音.wav" 就是用同一套公式算出来的,
+//    改一边就得改另一边, 否则板子上和试听会不一样。
+//
+// 相比原来的纯正弦硬切: 每个音带 2/3 次整数谐波 + 指数衰减包络,
+// 音色是钟/弹拨, 不是电子蜂鸣器; 音符之间不再"咔"一声。
+enum : uint8_t { VOICE_PLUCK = 0, VOICE_BELL, VOICE_SOFT, VOICE_COUNT };
 
-enum : uint8_t { RING_IDLE = 0, RING_MELODY, RING_ONESHOT };
+struct Note  { uint16_t hz; uint16_t ms; uint8_t voice; };   // hz=0 = 静音间隔
+struct Voice { float h2, h3, tauRatio; uint8_t attMs; };
+
+static const Note kAlarm[] = {
+    {  784, 120, VOICE_PLUCK },   // G5
+    { 1047, 120, VOICE_PLUCK },   // C6
+    { 1319, 120, VOICE_PLUCK },   // E6
+    { 1568, 340, VOICE_BELL  },   // G6  ← 琶音顶点用钟声收尾
+    {    0, 220, VOICE_SOFT  },   // 停
+    {  880, 120, VOICE_PLUCK },   // A5
+    { 1175, 120, VOICE_PLUCK },   // D6
+    { 1397, 120, VOICE_PLUCK },   // F6
+    { 1760, 340, VOICE_BELL  },   // A6
+    {    0, 420, VOICE_SOFT  },   // 停
+};
+static const int kAlarmSteps = (int)(sizeof(kAlarm) / sizeof(kAlarm[0]));
+
+static const Voice kVoice[VOICE_COUNT] = {
+    //  h2      h3     tau/时长   起音ms
+    { 0.40f, 0.18f,   0.28f,       6 },   // PLUCK 弹拨: 清脆、有颗粒
+    { 0.30f, 0.12f,   0.42f,       6 },   // BELL  钟声: 亮、尾巴长
+    { 0.16f, 0.04f,   0.90f,      20 },   // SOFT  柔和: 闷、起音慢
+};
+
+// 表内原始峰值 = 1.083, 归一化到满幅 —— 和试听 WAV 同一个响度
+static const float kAlarmNorm = 0.9232962f;
+
+// 单个音符的发声器。
+// 用正交振荡器维护当前相位的 sin/cos, 谐波靠三角恒等式推出来:
+//     sin2x = 2·sinx·cosx        sin3x = 3·sinx − 4·sin³x
+// 这样每个采样只要几次乘法。若直接调 sinf() 三次, 44.1kHz 下太吃 CPU。
+struct Osc {
+    float   s, c;           // 当前相位的 sin / cos
+    float   cosW, sinW;     // 每采样相位增量
+    float   env, envDecay;  // 指数衰减包络
+    float   h2, h3;         // 2/3 次谐波系数
+    int32_t pos, len;       // 已发 / 总采样数
+    int32_t att, rel;       // 起音 / 收尾采样数
+    bool    soft;           // 前 40% 线性渐强 (SOFT 音色)
+};
+
+static void oscStart(Osc& o, const Note& n) {
+    const Voice& v = kVoice[n.voice];
+
+    o.pos = 0;
+    o.len = (int32_t)((uint64_t)n.ms * AUDIO_TX_RATE / 1000);
+    if (o.len < 1) o.len = 1;
+    o.s   = 0.0f;
+    o.c   = 1.0f;
+    o.h2  = v.h2;
+    o.h3  = v.h3;
+    o.env = 1.0f;
+    o.soft = (n.voice == VOICE_SOFT);
+
+    float dur = (float)o.len / (float)AUDIO_TX_RATE;
+    float tau = dur * v.tauRatio;
+    if (tau < 0.012f) tau = 0.012f;                   // 短音也要有音头
+    o.envDecay = expf(-1.0f / (tau * (float)AUDIO_TX_RATE));
+
+    o.att = (int32_t)((float)AUDIO_TX_RATE * v.attMs / 1000.0f);
+
+    float rel = dur * 0.35f;
+    if (rel > 0.030f) rel = 0.030f;                   // 收尾最多 30ms
+    o.rel = (int32_t)((float)AUDIO_TX_RATE * rel);
+    if (o.rel < 1) o.rel = 1;
+
+    float w = 6.28318530718f * (float)n.hz / (float)AUDIO_TX_RATE;
+    o.sinW = sinf(w);
+    o.cosW = cosf(w);
+}
+
+// 取一个采样 (未乘音量), 音符发完返回 0
+static inline float oscNext(Osc& o) {
+    int32_t i = o.pos;
+    float   g = o.env;
+
+    if (i < o.att) g *= (float)i / (float)o.att;
+    int32_t tail = o.len - i;
+    if (tail <= o.rel) g *= (float)tail / (float)o.rel;
+    if (o.soft) {
+        int32_t ramp = (int32_t)((float)o.len * 0.40f);
+        if (ramp > 0 && i < ramp) g *= 0.45f + 0.55f * ((float)i / (float)ramp);
+    }
+
+    float v = o.s + o.h2 * (2.0f * o.s * o.c)
+                  + o.h3 * (o.s * (3.0f - 4.0f * o.s * o.s));
+
+    // 相位推进: 旋转矩阵, 幅度不会漂
+    float s = o.s * o.cosW + o.c * o.sinW;
+    float c = o.c * o.cosW - o.s * o.sinW;
+    o.s = s;
+    o.c = c;
+    o.env *= o.envDecay;
+    o.pos++;
+    return v * g;
+}
+
+enum : uint8_t { RING_IDLE = 0, RING_MELODY, RING_BLIP };
 
 static uint8_t  s_ringMode   = RING_IDLE;
 static uint32_t s_ringEnd    = 0;      // 0 = 不限时
 static int      s_step       = 0;
-static int32_t  s_stepLeft   = 0;      // 当前步还剩多少帧
-static float    s_phase      = 0.0f;
-static int32_t  s_ringAmp    = 0;
+static Osc      s_osc;                 // 当前正在发的音
+static float    s_ringAmp    = 0.0f;
 static int16_t  s_lastSample = 0;
 static uint8_t  s_alarmVol   = AUDIO_ALARM_VOLUME;
-
-static inline int32_t framesOfMs(uint32_t ms) {
-    return (int32_t)((uint64_t)ms * AUDIO_TX_RATE / 1000);
-}
 
 static inline int32_t ampOfPercent(uint8_t pct) {
     return (int32_t)(32767.0f * 0.70f * (pct / 100.0f));
@@ -302,22 +399,13 @@ static inline int32_t ampOfPercent(uint8_t pct) {
 
 // 逐帧产一个样本; 步进/循环都在这里, 不阻塞
 static int32_t nextRingSample() {
-    const float twoPi = 6.28318530718f;
-
-    while (s_stepLeft <= 0) {
-        if (s_ringMode == RING_ONESHOT) { s_ringMode = RING_IDLE; return 0; }
-        s_step     = (s_step + 1) % kAlarmSteps;
-        s_stepLeft = framesOfMs(kAlarmMs[s_step]);
-        s_phase    = 0.0f;
+    while (s_osc.pos >= s_osc.len) {
+        if (s_ringMode == RING_BLIP) { s_ringMode = RING_IDLE; return 0; }
+        s_step = (s_step + 1) % kAlarmSteps;
+        oscStart(s_osc, kAlarm[s_step]);
     }
-    s_stepLeft--;
 
-    uint16_t hz = kAlarmHz[s_step];
-    if (hz == 0) { s_lastSample = 0; return 0; }
-
-    int32_t v = (int32_t)(s_ringAmp * sinf(s_phase));
-    s_phase += twoPi * (float)hz / (float)AUDIO_TX_RATE;
-    if (s_phase >= twoPi) s_phase -= twoPi;
+    int32_t v = (int32_t)(oscNext(s_osc) * s_ringAmp);
     if (v > 32767)  v = 32767;
     if (v < -32768) v = -32768;
     s_lastSample = (int16_t)v;
@@ -326,7 +414,7 @@ static int32_t nextRingSample() {
 
 void setAlarmVolume(uint8_t percent) {
     s_alarmVol = (percent > 100) ? 100 : percent;
-    if (s_ringMode != RING_IDLE) s_ringAmp = ampOfPercent(s_alarmVol);
+    if (s_ringMode == RING_MELODY) s_ringAmp = ampOfPercent(s_alarmVol) * kAlarmNorm;
 }
 
 void alarmOn(uint32_t ms) {
@@ -334,19 +422,20 @@ void alarmOn(uint32_t ms) {
     s_ringMode = RING_MELODY;
     s_ringEnd  = (ms == 0) ? 0 : (millis() + ms);
     s_step     = kAlarmSteps - 1;     // 下一次 nextRingSample 从第 0 步开始
-    s_stepLeft = 0;
-    s_phase    = 0.0f;
-    s_ringAmp  = ampOfPercent(s_alarmVol);
+    s_osc.len  = 0;                   // len=0 让上面那个 while 立刻选第一步
+    s_osc.pos  = 0;
+    s_ringAmp  = ampOfPercent(s_alarmVol) * kAlarmNorm;
+    s_lastSample = 0;
 }
 
 void blip(uint16_t ms) {
     if (!s_txReady || ms == 0) return;
-    s_ringMode = RING_ONESHOT;
+    Note n = { 1047, ms, VOICE_PLUCK };   // 短促 "嘀" (C6)
+    s_ringMode = RING_BLIP;
     s_ringEnd  = 0;
-    s_step     = 0;
-    s_stepLeft = framesOfMs(ms);
-    s_phase    = 0.0f;
-    s_ringAmp  = ampOfPercent(AUDIO_BLIP_VOLUME);
+    oscStart(s_osc, n);
+    s_ringAmp  = ampOfPercent(AUDIO_BLIP_VOLUME) * kAlarmNorm;
+    s_lastSample = 0;
 }
 
 bool alarmActive() { return s_ringMode != RING_IDLE; }
@@ -368,8 +457,8 @@ void alarmOff() {
     s_ringMode   = RING_IDLE;
     s_ringEnd    = 0;
     s_step       = 0;
-    s_stepLeft   = 0;
-    s_phase      = 0.0f;
+    s_osc.pos    = 0;
+    s_osc.len    = 0;
     s_lastSample = 0;
 }
 
