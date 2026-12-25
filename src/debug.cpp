@@ -236,8 +236,8 @@ static void cmd(char c) {
         break;
 
     case 'z':
-        Audio::alarmOn(2200);        // 铃声1 一遍 (2.04s), 自动停
-        Serial.println("[DBG] 铃声1_晨光琶音 一遍 (2.04s)");
+        Audio::alarmOn(2000);        // 铃声6 一遍 (2.00s), 自动停
+        Serial.println("[DBG] 铃声6_机械闹铃 一遍 (2.00s)");
         break;
     case 'Z':
         Audio::alarmOn(5000);        // 5 秒后自动停

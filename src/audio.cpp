@@ -276,10 +276,12 @@ void silence(uint16_t ms) {
 }
 
 // ---------------- 闹铃 ----------------
-// 铃声 = "铃声小样/铃声1_晨光琶音.wav" 的原始采样 (src/ringtone_data.h,
-// 44.1kHz 单声道 16bit, 峰值归一化到 32000, 共 2.04s, 尾部自带静音)。
+// 铃声 = "铃声小样/铃声6_机械闹铃.wav" 的原始采样 (src/ringtone_data.h,
+// 44.1kHz 单声道 16bit, 峰值归一化到 32000, 共 2.00s)。
+// 由 tools/gen_mechanical_alarm.py 环形合成: 第 N 个采样的尾音已累加进循环开头,
+// 循环点本身连续 (x[0] 与 x[N-1] 平滑相接), 所以循环点不能做淡入淡出,
+// 否则每 2s 会出现一次 20ms 的断音。
 // 直接按采样播放, 板上听到的和在电脑上试听的完全是同一个声音。
-// 循环点正好落在静音尾巴上, 首尾相接不会"咔"。
 enum : uint8_t { VOICE_PLUCK = 0, VOICE_BELL, VOICE_SOFT, VOICE_COUNT };
 
 struct Note  { uint16_t hz; uint16_t ms; uint8_t voice; };   // hz=0 = 静音间隔
@@ -372,6 +374,7 @@ static uint8_t  s_ringMode   = RING_IDLE;
 static uint32_t s_ringEnd    = 0;      // 0 = 不限时
 static uint32_t s_pcmPos     = 0;      // 铃声采样播放位置
 static int16_t  s_pcmLast    = 0;      // 淡出用
+static bool     s_pcmFirstLoop = true; // 还在第一遍: 开头 5ms 淡入防"噗"声
 static Osc      s_osc;                 // 提示音(BLIP)用的发声器
 static int16_t  s_lastSample = 0;
 static uint8_t  s_alarmVol   = AUDIO_ALARM_VOLUME;
@@ -380,13 +383,12 @@ static inline int32_t ampOfPercent(uint8_t pct) {
     return (int32_t)(32767.0f * 0.70f * (pct / 100.0f));
 }
 
-// 每遍循环首尾各 10ms 淡入/淡出 (尾巴本来就是静音, 双保险)
-static inline float pcmEnv(uint32_t pos) {
-    const uint32_t fade = (uint32_t)(AUDIO_TX_RATE / 100);
-    if (pos < fade) return (float)pos / (float)fade;
-    uint32_t tail = kRingtoneLen - 1 - pos;
-    if (tail < fade) return (float)tail / (float)fade;
-    return 1.0f;
+// 新铃声是连续无缝循环, 只在起播第一遍开头做 5ms 淡入; 循环点不淡入淡出。
+// 停播的 10ms 淡出由 alarmOff() 用 s_pcmLast 生成。
+static const uint32_t kPcmFadeIn = (uint32_t)(AUDIO_TX_RATE / 200);   // 5ms
+static inline float pcmFadeIn(uint32_t pos, bool firstLoop) {
+    if (!firstLoop || pos >= kPcmFadeIn) return 1.0f;
+    return (float)pos / (float)kPcmFadeIn;
 }
 
 // 提示音(BLIP): 逐采样合成, 音符发完返回 0 并自动转 IDLE
@@ -411,6 +413,7 @@ void alarmOn(uint32_t ms) {
     s_ringEnd  = (ms == 0) ? 0 : (millis() + ms);
     s_pcmPos   = 0;
     s_pcmLast  = 0;
+    s_pcmFirstLoop = true;
 }
 
 void blip(uint16_t ms) {
@@ -462,15 +465,17 @@ void update() {
         const int32_t amp = ampOfPercent(s_alarmVol);
         for (int k = 0; k < 2; k++) {
             uint32_t pos = s_pcmPos;
+            const bool firstPass = s_pcmFirstLoop;
+            bool wrapped = false;
             for (size_t i = 0; i < (size_t)CHUNK_FRAMES; i++) {
-                int32_t v = (int32_t)((float)kRingtone[pos] * pcmEnv(pos) *
+                int32_t v = (int32_t)((float)kRingtone[pos] * pcmFadeIn(pos, firstPass) *
                                       (float)amp / 32768.0f);
                 if (v > 32767)  v = 32767;
                 if (v < -32768) v = -32768;
                 s_txBuf[i * 2 + 0] = (int16_t)v;
                 s_txBuf[i * 2 + 1] = (int16_t)v;
                 s_pcmLast = (int16_t)v;
-                if (++pos >= kRingtoneLen) pos = 0;
+                if (++pos >= kRingtoneLen) { pos = 0; wrapped = true; }
             }
             size_t written = 0;
             esp_err_t err = i2s_write(I2S_NUM_0, s_txBuf,
@@ -478,6 +483,7 @@ void update() {
                                       &written, 0);      // 超时 0 = 不阻塞
             if (err != ESP_OK || written == 0) return;
             s_pcmPos = pos;
+            if (wrapped) s_pcmFirstLoop = false;
             if (written < CHUNK_FRAMES * 2 * sizeof(int16_t)) return;
         }
         return;

@@ -42,8 +42,9 @@ size_t writePcm16(const int16_t* mono, size_t frames);
 void silence(uint16_t ms);
 
 // ---- 闹铃 (替代蜂鸣器) ----
-// 播放 "铃声小样/铃声1_晨光琶音.wav" 的原始采样 (src/ringtone_data.h 内嵌,
-// 44.1kHz 单声道, 2.04s 一遍, 静音尾巴处无缝循环)。
+// 播放 "铃声小样/铃声6_机械闹铃.wav" 的原始采样 (src/ringtone_data.h 内嵌,
+// 44.1kHz 单声道, 2.00s 一遍, 连续无缝循环: 环形合成, 循环点无淡入淡出)。
+// 起播第一遍开头 5ms 淡入; 停播由 alarmOff() 做 10ms 淡出。
 // 非阻塞: 起响后由 update() 在主循环里一点点喂给 DMA, 不会卡住 UI/触摸。
 // ms = 0 表示一直响, 直到 alarmOff()。
 void alarmOn(uint32_t ms = 0);
