@@ -179,8 +179,9 @@ static void help() {
     Serial.println("  2  切功能② 翻转定时");
     Serial.println("  3  切功能③ 自定义定时");
     Serial.println("  f  打印 Flash/PSRAM/堆信息");
-    Serial.println("  j  电量估算 (软件模型) 状态");
-    Serial.println("  J  电量按'刚充满'重置 (充满电池后用)");
+    Serial.println("  j  电量状态 (INA219 实测 / 未接时模型估算)");
+    Serial.println("  J  电量按'刚充满'重置 (充满电池后按, 作为 100% 基准)");
+    Serial.println("  K  容量标定: 把当前已用 mWh 记为实际满容量 (跑空自动关机后用)");
     Serial.println("  r  重启");
     Serial.println("  h  本帮助");
     Serial.println("---- 整行命令 (需回车换行结尾) ----");
@@ -451,13 +452,13 @@ static void cmd(char c) {
             Serial.printf("[BATT] 实测 %.2fV %.3fA %.2fW (%s) | 已用 %lu/%lu mWh | %u%% | 剩余约 %lu 分钟\n",
                           Battery::volts(), Battery::amps(), fabsf(Battery::watts()), dir,
                           (unsigned long)Battery::usedMWh(),
-                          (unsigned long)BAT_CAPACITY_MWH,
+                          (unsigned long)Battery::capacityMWh(),
                           Battery::percent(),
                           (unsigned long)Battery::remainMin());
         } else {
             Serial.printf("[BATT] 估算 %u%%  已用 %lu/%lu mWh  剩余约 %lu 分钟 (未接 INA219)\n",
                           Battery::percent(), (unsigned long)Battery::usedMWh(),
-                          (unsigned long)BAT_CAPACITY_MWH,
+                          (unsigned long)Battery::capacityMWh(),
                           (unsigned long)Battery::remainMin());
         }
         break;
@@ -467,6 +468,19 @@ static void cmd(char c) {
         ui.invalidate();
         Serial.println("[DBG] 电量已按\"刚充满\"重置");
         break;
+    case 'K': {
+        uint32_t used = Battery::usedMWh();
+        if (used < 1000) {
+            Serial.printf("[DBG] 容量标定失败: 当前已用仅 %lu mWh. 需先跑一次完整放电到自动关机\n",
+                          (unsigned long)used);
+            break;
+        }
+        Battery::setCapacityMWh(used);
+        ui.invalidate();
+        Serial.printf("[DBG] 容量标定完成: 实际满容量 = %lu mWh (已存 NVS). 下次充满电后按 J 归零\n",
+                      (unsigned long)Battery::capacityMWh());
+        break;
+    }
 
     case '\r': case '\n': break;   // 忽略空行
     default:

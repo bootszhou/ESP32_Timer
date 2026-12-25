@@ -18,6 +18,7 @@ namespace Battery {
 
 static Preferences s_prefs;
 static float    s_usedMWh = 0.0f;  // 已从电池取走的净能量 mWh (保留小数: 几百 mW 时每秒只有零点几 mWh, 取整会全丢)
+static float    s_capacityMWh = (float)BAT_CAPACITY_MWH;  // 满容量 mWh (NVS "cap" 标定值, 没有则用默认)
 static uint32_t s_lastMs  = 0;
 static uint32_t s_saveMs  = 0;
 static bool     s_ready   = false;
@@ -40,7 +41,10 @@ static float railMAmps() {
 void begin() {
     s_prefs.begin("batt", false);
     s_usedMWh = (float)s_prefs.getUInt("used", 0);
-    if (s_usedMWh > (float)BAT_CAPACITY_MWH) s_usedMWh = (float)BAT_CAPACITY_MWH;
+    uint32_t cap = s_prefs.getUInt("cap", (uint32_t)BAT_CAPACITY_MWH);
+    if (cap < 1000 || cap > 30000) cap = (uint32_t)BAT_CAPACITY_MWH;
+    s_capacityMWh = (float)cap;
+    if (s_usedMWh > s_capacityMWh) s_usedMWh = s_capacityMWh;
 
     s_lastMs = millis();
     s_saveMs = s_lastMs;
@@ -52,12 +56,12 @@ void begin() {
         Ina219::update(millis());
         Serial.printf("[BATT] INA219 实测模式: %.2fV %.3fA  | 已用 %lu/%lu mWh (%u%%)\n",
                       Ina219::volts(), Ina219::amps(),
-                      (unsigned long)usedMWh(), (unsigned long)BAT_CAPACITY_MWH,
+                      (unsigned long)usedMWh(), (unsigned long)capacityMWh(),
                       percent());
     } else {
         Serial.printf("[BATT] 无电流检测, 功耗模型估算: %u%%  (已用 %lu / %lu mWh)\n",
                       percent(), (unsigned long)usedMWh(),
-                      (unsigned long)BAT_CAPACITY_MWH);
+                      (unsigned long)capacityMWh());
     }
 }
 
@@ -73,10 +77,9 @@ void update(uint32_t nowMs) {
 
     uint32_t dt = nowMs - s_lastMs;
     if (dt < 1000) return;                 // 1Hz 累计, 减少浮点累计误差
-    if (dt > 10000) {                      // 异常长间隔 (阻塞/暂停): 跳过本次
-        s_lastMs = nowMs;
-        return;
-    }
+    // 阻塞过久 (联网/渲染等) 时不要把整段能量丢掉; 最多补记 1 分钟,
+    // 防止首次调用或极端卡顿造成一次巨大的跳变。
+    if (dt > 60000) dt = 60000;
     s_lastMs = nowMs;
 
     // 电池侧功率 (mW), 带符号: 正 = 放电(已用增加), 负 = 充电(已用减少)
@@ -96,7 +99,7 @@ void update(uint32_t nowMs) {
     // 能量全被舍掉, 界面看起来永远 100%)
     s_usedMWh += mW * (dt / 3600000.0f);
     if (s_usedMWh < 0.0f) s_usedMWh = 0.0f;
-    if (s_usedMWh > (float)BAT_CAPACITY_MWH) s_usedMWh = (float)BAT_CAPACITY_MWH;
+    if (s_usedMWh > s_capacityMWh) s_usedMWh = s_capacityMWh;
 
     if (nowMs - s_saveMs >= BAT_SAVE_MS) {
         s_saveMs = nowMs;
@@ -112,19 +115,33 @@ uint8_t percent() {
     if (!s_ready) return 100;
     float used = s_usedMWh;
     if (used < 0.0f) used = 0.0f;
-    if (used > (float)BAT_CAPACITY_MWH) used = (float)BAT_CAPACITY_MWH;
-    return (uint8_t)(100UL - (uint32_t)(used * 100.0f / (float)BAT_CAPACITY_MWH));
+    if (used > s_capacityMWh) used = s_capacityMWh;
+    float pct = 100.0f - used * 100.0f / s_capacityMWh;
+    if (pct < 0.0f) pct = 0.0f;
+    if (pct > 100.0f) pct = 100.0f;
+    return (uint8_t)(pct + 0.5f);
 }
 
 uint32_t usedMWh() {
     float used = s_usedMWh;
     if (used < 0.0f) used = 0.0f;
-    if (used > (float)BAT_CAPACITY_MWH) used = (float)BAT_CAPACITY_MWH;
+    if (used > s_capacityMWh) used = s_capacityMWh;
     return (uint32_t)(used + 0.5f);
 }
 
+uint32_t capacityMWh() {
+    return (uint32_t)(s_capacityMWh + 0.5f);
+}
+
+void setCapacityMWh(uint32_t mwh) {
+    if (mwh < 1000) mwh = 1000;
+    if (mwh > 30000) mwh = 30000;
+    s_capacityMWh = (float)mwh;
+    s_prefs.putUInt("cap", mwh);
+}
+
 uint32_t remainMin() {
-    if (!s_ready || s_usedMWh >= (float)BAT_CAPACITY_MWH) return 0;
+    if (!s_ready || s_usedMWh >= s_capacityMWh) return 0;
     float mW;
     if (s_sensor) {
         float v = Ina219::volts();
@@ -136,7 +153,7 @@ uint32_t remainMin() {
         mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
     }
     if (mW <= 0.0f) return 0;
-    float minutes = (((float)BAT_CAPACITY_MWH - s_usedMWh) / mW) * 60.0f;
+    float minutes = ((s_capacityMWh - s_usedMWh) / mW) * 60.0f;
     return (uint32_t)minutes;
 }
 

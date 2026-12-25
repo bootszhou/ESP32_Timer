@@ -416,7 +416,7 @@ void Ui::_drawStatusBar() {
     tft().fillRect(48, 7, pctSlot, 16, COL_BG);
     tft().drawString(pb, 48, 7);
 
-    // 电压小字 (右对齐到"周X"左侧的固定槽位); 充电中显示橙色
+    // 电压小字 (右对齐到"周X"左侧的固定槽位); 统一灰色, 不显示充电状态
     int16_t vSlotX = 48 + pctSlot + 4;
     int16_t vSlotW = wdX - 4 - vSlotX;
     if (vSlotW > 0) {
@@ -428,7 +428,7 @@ void Ui::_drawStatusBar() {
             int16_t vw = tft().textWidth(vb);
             if (vw > vSlotW) { sprintf(vb, "%.1fV", v); vw = tft().textWidth(vb); }
             if (vw <= vSlotW) {
-                tft().setTextColor(Battery::charging() ? COL_ACCENT2 : COL_FG_DIM, COL_BG);
+                tft().setTextColor(COL_FG_DIM, COL_BG);
                 tft().drawString(vb, vSlotX + vSlotW - vw, 7);
             }
         }
