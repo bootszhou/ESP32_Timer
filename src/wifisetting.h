@@ -8,8 +8,13 @@
  *    本项目屏幕带电容触摸, 所以直接做了个屏上软键盘。
  *
  *  存储:
- *    NVS 命名空间 "wifi", 键 "ssid" / "pwd"。
- *    有 NVS 值就优先用它, 没有才回落到 secrets.h 的编译期默认值。
+ *    NVS 命名空间 "wifi" 里存一个"最近保存的 WiFi 列表":
+ *      "n"        列表长度 (0..WIFI_MAX_SAVED)
+ *      "ssid0..4" / "pwd0..4"  下标 0 = 最近保存(优先), 依次向后
+ *    "ssid"/"pwd" 仍同步写成列表第 0 项 (兼容旧固件/串口 \? 显示)。
+ *    从来没写过 NVS 时回落 secrets.h 的编译期默认值;
+ *    用 forgetAll() 清空后 "n"=0, 重启也不会再回落默认值。
+ *    每次联网前 Clock::wifiOn() 会扫描热点, 按信号强度优先挑列表中在场的网络。
  * ============================================================
  */
 #pragma once
@@ -24,6 +29,13 @@ void begin();
 // 当前生效的凭据
 const char* ssid();
 const char* password();
+
+// ---- 已保存的多个网络 (下标 0 = 最近保存, 优先) ----
+uint8_t     savedCount();
+const char* savedSsid(uint8_t idx);
+const char* savedPassword(uint8_t idx);
+// 清除全部已保存网络 (只清 wifi 命名空间, 不影响其它设置)
+void forgetAll();
 
 // 是否已经有一组"看起来能用"的凭据 (非空且不是占位符)
 bool have();
@@ -45,7 +57,9 @@ bool onTap(int16_t x, int16_t y);
 // 用户在设置页按了"保存": 已经写进 NVS, 需要上层重新连一次网
 bool takePendingSync();
 
-// 手工设置(调试台/串口用)
+// 保存/更新一组凭据: 已存在则更新密码并移到列表最前, 不存在则插到最前,
+// 超出 WIFI_MAX_SAVED 时淘汰最后一项; 同时写 NVS 并置 pending。
+// pwd == nullptr: 该 SSID 已保存则沿用其旧密码, 否则沿用当前(列表第 0 项)密码。
 void setCredentials(const char* ssid, const char* pwd);
 
 }  // namespace WifiCfg

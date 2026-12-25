@@ -185,9 +185,10 @@ static void help() {
     Serial.println("  r  重启");
     Serial.println("  h  本帮助");
     Serial.println("---- 整行命令 (需回车换行结尾) ----");
-    Serial.println("  @名称,密码   写入 WiFi 凭据(存 NVS)");
-    Serial.println("  @名称        只改名称");
-    Serial.println("  \\?           查看当前凭据/连接状态");
+    Serial.println("  @名称,密码   保存/更新 WiFi 凭据并置为优先(存 NVS, 自动记住多个网络)");
+    Serial.println("  @名称        只改名称(密码沿用该网络已保存的, 没有则沿用当前密码)");
+    Serial.println("  \\?           查看已保存的网络列表/连接状态");
+    Serial.println("  \\clear       清除全部已保存的 WiFi 网络 (不会回落到 secrets.h 默认值)");
     Serial.println("---- # 系列 (免手测功能②③) ----");
     Serial.println("  #f1 ~ #f4    模拟 IMU 朝向 1=UP 2=DOWN 3=LEFT 4=RIGHT");
     Serial.println("  #f0          关闭朝向模拟 (接上 IMU 后用)");
@@ -497,19 +498,29 @@ static char s_line[100];
 static int  s_lineLen = 0;
 
 static void lineCmd(const char* line) {
-    // 语法:  @名称,密码        → 写 WiFi 凭据并存在 NVS
-    //        @名称             → 只改名称, 密码保持不动
-    //        \\?               → 打印当前凭据(密码只给长度, 不打印明文,
+    // 语法:  @名称,密码        → 保存/更新 WiFi 凭据, 置为优先(列表头部)并存在 NVS
+    //        @名称             → 只改名称, 密码沿用该网络已保存的 (没有则沿用当前密码)
+    //        \\?               → 打印已保存的网络列表(密码只给长度, 不打印明文,
     //                            免得串口日志被截图外传)
+    //        \\clear           → 清除全部已保存网络
     if (line[0] == '\\') {
         if (line[1] == '?') {
-            Serial.printf("[DBG] SSID='%s' (%u 字符)  密码长度=%u\n",
-                          WifiCfg::ssid(), (unsigned)strlen(WifiCfg::ssid()),
-                          (unsigned)strlen(WifiCfg::password()));
+            uint8_t n = WifiCfg::savedCount();
+            Serial.printf("[DBG] 已保存 %u 个 WiFi 网络 (下标 0 = 最近保存/优先; 连接时按信号强度挑在场的):\n",
+                          (unsigned)n);
+            for (uint8_t i = 0; i < n; i++) {
+                Serial.printf("  [%u] SSID='%s' (%u 字符)  密码长度=%u\n", (unsigned)i,
+                              WifiCfg::savedSsid(i),
+                              (unsigned)strlen(WifiCfg::savedSsid(i)),
+                              (unsigned)strlen(WifiCfg::savedPassword(i)));
+            }
             Serial.printf("[DBG] 连接状态=%d  已校时=%d\n",
                           (int)WiFi.status(), (int)clk.synced());
+        } else if (strncmp(line, "\\clear", 6) == 0) {
+            WifiCfg::forgetAll();
+            ui.invalidate();
         } else {
-            Serial.println("[DBG] 行命令: \\? 查看当前 WiFi 凭据");
+            Serial.println("[DBG] 行命令: \\? 查看已保存 WiFi | \\clear 清除全部已保存 WiFi");
         }
         return;
     }
@@ -600,7 +611,7 @@ static void lineCmd(const char* line) {
         Serial.printf("[DBG] 已写入 SSID='%s' 密码长度=%u\n",
                       buf, (unsigned)strlen(comma + 1));
     } else {
-        WifiCfg::setCredentials(buf, WifiCfg::password());
+        WifiCfg::setCredentials(buf, nullptr);   // 已保存过的沿用旧密码, 否则沿用当前密码
         Serial.printf("[DBG] 已写入 SSID='%s' (密码未改)\n", buf);
     }
     Serial.println("[DBG] 按 '|' 立刻重连验证");

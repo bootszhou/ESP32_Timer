@@ -16,6 +16,7 @@
  */
 #include "wifisetting.h"
 
+#include "config.h"
 #include "display.h"
 #include "touchcal.h"   // 打开本页时踢掉校准页
 #include "secrets.h"
@@ -32,12 +33,20 @@ namespace {
 const char* NVS_NS = "wifi";
 const char* K_SSID = "ssid";
 const char* K_PWD  = "pwd";
+const char* K_N    = "n";      // 列表长度; 键存在(哪怕为 0)即表示"列表已初始化"
 
 constexpr size_t SSID_MAX = 32;
 constexpr size_t PWD_MAX  = 64;
+constexpr uint8_t MAX_NETS = WIFI_MAX_SAVED;
 
-char s_ssid[SSID_MAX + 1] = {0};
-char s_pwd[PWD_MAX + 1]   = {0};
+// 设置页里正在编辑的内容 (点"保存"才会进列表, 点"取消"直接丢弃)
+char s_editSsid[SSID_MAX + 1] = {0};
+char s_editPwd[PWD_MAX + 1]   = {0};
+
+// 已保存的网络列表: 下标 0 = 最近保存/优先, 依次向后
+char    s_ssid[MAX_NETS][SSID_MAX + 1] = {{0}};
+char    s_pwd [MAX_NETS][PWD_MAX  + 1] = {{0}};
+uint8_t s_count = 0;
 
 bool     s_active  = false;
 bool     s_pending = false;   // 保存后待上层重连
@@ -122,7 +131,7 @@ void buildKeyboard() {
 }
 
 // ---------------- 缓冲读写 ----------------
-char*  curBuf() { return (s_field == 0) ? s_ssid : s_pwd; }
+char*  curBuf() { return (s_field == 0) ? s_editSsid : s_editPwd; }
 size_t curMax() { return (s_field == 0) ? SSID_MAX : PWD_MAX; }
 const char* fieldName(uint8_t f) { return (f == 0) ? "名称" : "密码"; }
 
@@ -148,43 +157,90 @@ void backspace() {
     if (len > 0) { b[len - 1] = 0; s_dirty = true; }
 }
 
-void persist() {
+String keySsid(uint8_t i) { return String("ssid") + (unsigned)i; }
+String keyPwd(uint8_t i)  { return String("pwd")  + (unsigned)i; }
+
+// 把整个列表写回 NVS (同时同步 "ssid"/"pwd" = 第 0 项, 兼容旧格式)
+void persistAll() {
     Preferences p;
     p.begin(NVS_NS, false);
-    p.putString(K_SSID, s_ssid);
-    p.putString(K_PWD,  s_pwd);
+    p.putUInt(K_N, (uint32_t)s_count);
+    for (uint8_t i = 0; i < MAX_NETS; i++) {
+        String ks = keySsid(i), kp = keyPwd(i);
+        if (i < s_count) {
+            p.putString(ks.c_str(), s_ssid[i]);
+            p.putString(kp.c_str(), s_pwd[i]);
+        } else {
+            // ⚠️ 先 isKey() 再 remove(): 对不存在的键 remove 会刷
+            //    `nvs_erase_key fail: ssidN NOT_FOUND` 红字, 看着像出错
+            if (p.isKey(ks.c_str())) p.remove(ks.c_str());
+            if (p.isKey(kp.c_str())) p.remove(kp.c_str());
+        }
+    }
+    p.putString(K_SSID, s_count ? s_ssid[0] : "");
+    p.putString(K_PWD,  s_count ? s_pwd[0]  : "");
     p.end();
 }
 
 void loadFromNvs() {
+    s_count = 0;
+    for (uint8_t i = 0; i < MAX_NETS; i++) { s_ssid[i][0] = 0; s_pwd[i][0] = 0; }
+
     Preferences p;
     p.begin(NVS_NS, false);          // 读写打开: 首次会自动建命名空间,
                                      // 用只读打开会刷一条 nvs_open failed
     // ⚠️ 必须先 isKey() 再 getString()。直接 getString("ssid","") 读取一个
     //    不存在的键, NVS 会打红字 `nvs_get_str len fail: ssid NOT_FOUND`,
     //    首次上电必现 —— 看着像出错, 其实只是"从没存过"。
-    String a, b;
-    if (p.isKey(K_SSID)) a = p.getString(K_SSID, "");
-    if (p.isKey(K_PWD))  b = p.getString(K_PWD,  "");
-    p.end();
-
-    if (a.length() > 0) {
-        strncpy(s_ssid, a.c_str(), SSID_MAX); s_ssid[SSID_MAX] = 0;
-        strncpy(s_pwd,  b.c_str(), PWD_MAX);  s_pwd[PWD_MAX]   = 0;
-        Serial.printf("[WCFG] 从 NVS 读到 WiFi: %s\n", s_ssid);
+    bool migrated = false;
+    bool haveList = p.isKey(K_N);
+    if (haveList) {
+        uint32_t n = p.getUInt(K_N, 0);
+        if (n > MAX_NETS) n = MAX_NETS;
+        uint8_t out = 0;
+        for (uint8_t i = 0; i < n; i++) {
+            String ks = keySsid(i), kp = keyPwd(i);
+            String a, b;
+            if (p.isKey(ks.c_str())) a = p.getString(ks.c_str(), "");
+            if (p.isKey(kp.c_str())) b = p.getString(kp.c_str(), "");
+            if (a.length() == 0) continue;
+            strncpy(s_ssid[out], a.c_str(), SSID_MAX); s_ssid[out][SSID_MAX] = 0;
+            strncpy(s_pwd[out],  b.c_str(), PWD_MAX);  s_pwd[out][PWD_MAX]   = 0;
+            out++;
+        }
+        s_count = out;
+        Serial.printf("[WCFG] 从 NVS 读到 %u 个已保存 WiFi\n", (unsigned)s_count);
     } else {
-        // 没有 NVS 值 → 用编译期默认值, 用户第一次开箱就能用
-        strncpy(s_ssid, WIFI_SSID,     SSID_MAX); s_ssid[SSID_MAX] = 0;
-        strncpy(s_pwd,  WIFI_PASSWORD, PWD_MAX);  s_pwd[PWD_MAX]   = 0;
-        Serial.printf("[WCFG] 使用 secrets.h 默认值: %s\n", s_ssid);
+        // 没有列表键: 可能是旧固件存过单组 "ssid"/"pwd", 也可能从来没配过
+        String a, b;
+        if (p.isKey(K_SSID)) a = p.getString(K_SSID, "");
+        if (p.isKey(K_PWD))  b = p.getString(K_PWD,  "");
+        if (a.length() > 0) {
+            strncpy(s_ssid[0], a.c_str(), SSID_MAX); s_ssid[0][SSID_MAX] = 0;
+            strncpy(s_pwd[0],  b.c_str(), PWD_MAX);  s_pwd[0][PWD_MAX]   = 0;
+            s_count = 1;
+            migrated = true;
+            Serial.printf("[WCFG] 旧版单组 WiFi 凭据迁移为列表: %s\n", s_ssid[0]);
+        } else {
+            // 从来没有 NVS 值 → 用编译期默认值, 用户第一次开箱就能用
+            strncpy(s_ssid[0], WIFI_SSID,     SSID_MAX); s_ssid[0][SSID_MAX] = 0;
+            strncpy(s_pwd[0],  WIFI_PASSWORD, PWD_MAX);  s_pwd[0][PWD_MAX]   = 0;
+            s_count = 1;
+            Serial.printf("[WCFG] 使用 secrets.h 默认值: %s\n", s_ssid[0]);
+        }
     }
+    p.end();
+    if (migrated) persistAll();
+    if (s_count == 0) Serial.println("[WCFG] 已保存网络数为 0 (尚未配置或已全部清除)");
+    for (uint8_t i = 0; i < s_count; i++)
+        Serial.printf("[WCFG] 已保存网络[%u]: %s\n", (unsigned)i, s_ssid[i]);
 }
 
 // ---------------- 绘制 ----------------
 void drawField(uint8_t idx, int16_t y) {
     TFT_eSPI& t = display.tft();
     const bool  on  = (s_field == idx);
-    const char* val = (idx == 0) ? s_ssid : s_pwd;
+    const char* val = (idx == 0) ? s_editSsid : s_editPwd;
 
     // 标签 ("名称" / "密码")
     cnText(fieldName(idx), 8, y + 2, on ? COL_ACCENT : COL_FG_DIM, COL_BG);
@@ -259,12 +315,24 @@ void begin() {
     buildKeyboard();
 }
 
-const char* ssid()     { return s_ssid; }
-const char* password() { return s_pwd; }
+const char* ssid()     { return s_count ? s_ssid[0] : ""; }
+const char* password() { return s_count ? s_pwd[0]  : ""; }
+
+uint8_t savedCount() { return s_count; }
+const char* savedSsid(uint8_t idx)     { return (idx < s_count) ? s_ssid[idx] : ""; }
+const char* savedPassword(uint8_t idx) { return (idx < s_count) ? s_pwd[idx]  : ""; }
+
+void forgetAll() {
+    s_count = 0;
+    for (uint8_t i = 0; i < MAX_NETS; i++) { s_ssid[i][0] = 0; s_pwd[i][0] = 0; }
+    persistAll();   // 写入 "n"=0, 下次上电不会再回落到 secrets.h 默认值
+    Serial.println("[WCFG] 已清除全部已保存的 WiFi 网络");
+}
 
 bool have() {
-    if (strlen(s_ssid) < 2) return false;
-    if (strncmp(s_ssid, "YOUR_", 5) == 0) return false;
+    const char* s = ssid();
+    if (strlen(s) < 2) return false;
+    if (strncmp(s, "YOUR_", 5) == 0) return false;
     return true;
 }
 
@@ -273,6 +341,13 @@ void open() {
     // 归属混乱(见 touchcal.cpp 里 open() 的同款注释)。
     if (TouchCal::active()) TouchCal::close();
 
+    // 把当前优先网络(列表第 0 项)载入编辑框; 取消时这些编辑直接丢弃
+    if (s_count > 0) {
+        strncpy(s_editSsid, s_ssid[0], SSID_MAX); s_editSsid[SSID_MAX] = 0;
+        strncpy(s_editPwd,  s_pwd[0],  PWD_MAX);  s_editPwd[PWD_MAX]   = 0;
+    } else {
+        s_editSsid[0] = 0; s_editPwd[0] = 0;
+    }
     s_active = true;
     s_field  = 0;
     s_upper  = false;
@@ -289,11 +364,43 @@ void close() {
 bool active() { return s_active; }
 
 void setCredentials(const char* ssid, const char* pwd) {
-    strncpy(s_ssid, ssid ? ssid : "", SSID_MAX); s_ssid[SSID_MAX] = 0;
-    strncpy(s_pwd,  pwd  ? pwd  : "", PWD_MAX);  s_pwd[PWD_MAX]   = 0;
-    persist();
+    const char* name = ssid ? ssid : "";
+    int ex = -1;
+    for (uint8_t i = 0; i < s_count; i++)
+        if (strcmp(s_ssid[i], name) == 0) { ex = i; break; }
+
+    char np[PWD_MAX + 1];
+    np[0] = 0;
+    if (pwd != nullptr) {
+        strncpy(np, pwd, PWD_MAX); np[PWD_MAX] = 0;
+    } else if (ex >= 0) {
+        strncpy(np, s_pwd[ex], PWD_MAX); np[PWD_MAX] = 0;
+    } else if (s_count > 0) {
+        strncpy(np, s_pwd[0], PWD_MAX); np[PWD_MAX] = 0;
+    }
+
+    // 新列表: [name] + 其余项(保持相对顺序, 去掉旧的同名项), 最多 MAX_NETS 项
+    char ns[MAX_NETS][SSID_MAX + 1];
+    char nw[MAX_NETS][PWD_MAX  + 1];
+    memset(ns, 0, sizeof(ns));
+    memset(nw, 0, sizeof(nw));
+    strncpy(ns[0], name, SSID_MAX); ns[0][SSID_MAX] = 0;
+    strncpy(nw[0], np,   PWD_MAX);  nw[0][PWD_MAX]  = 0;
+    uint8_t out = 1;
+    for (uint8_t i = 0; i < s_count && out < MAX_NETS; i++) {
+        if ((int)i == ex) continue;
+        strncpy(ns[out], s_ssid[i], SSID_MAX); ns[out][SSID_MAX] = 0;
+        strncpy(nw[out], s_pwd[i],  PWD_MAX);  nw[out][PWD_MAX]  = 0;
+        out++;
+    }
+    memcpy(s_ssid, ns, sizeof(ns));
+    memcpy(s_pwd,  nw, sizeof(nw));
+    s_count = out;
+
+    persistAll();
     s_pending = true;
-    Serial.printf("[WCFG] 凭据已更新: %s\n", s_ssid);
+    Serial.printf("[WCFG] 凭据已更新: %s (优先连接, 已保存 %u 个网络)\n",
+                  s_ssid[0], (unsigned)s_count);
 }
 
 bool takePendingSync() {
@@ -354,15 +461,14 @@ bool onTap(int16_t x, int16_t y) {
     // ---- 保存 / 取消 ----
     if (y >= WS_BTN_Y && y < WS_BTN_Y + WS_BTN_H) {
         if (x >= 10 && x < 110) {
-            if (strlen(s_ssid) < 2) {
+            if (strlen(s_editSsid) < 2) {
                 setMsg("名称不能为空");
                 return true;
             }
-            persist();
-            s_pending = true;
+            setCredentials(s_editSsid, s_editPwd);
             s_active  = false;
             Serial.printf("[WCFG] 已保存: ssid=%s pwd_len=%u\n",
-                          s_ssid, (unsigned)strlen(s_pwd));
+                          s_ssid[0], (unsigned)strlen(s_pwd[0]));
             return true;
         }
         if (x >= 130 && x < 230) {

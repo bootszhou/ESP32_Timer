@@ -125,13 +125,101 @@ bool Clock::wifiOn(uint32_t timeout_ms) {
     if (WiFi.status() == WL_CONNECTED) return true;
 
     WiFi.mode(WIFI_STA);
-    WiFi.begin(WifiCfg::ssid(), WifiCfg::password());
-
     uint32_t t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && (millis() - t0) < timeout_ms) {
-        delay(100);
+
+    // ---- 已保存网络列表 → 候选顺序 ----
+    // 设备只会在"自己保存过的网络"里挑, 不会去猜别的热点。
+    const uint8_t n = (WifiCfg::savedCount() > WIFI_MAX_SAVED)
+                          ? (uint8_t)WIFI_MAX_SAVED : WifiCfg::savedCount();
+    uint8_t order[WIFI_MAX_SAVED];
+    int16_t rssi[WIFI_MAX_SAVED];
+    uint8_t cnt = 0;
+
+    // 1) 扫描当前环境 (阻塞约 2~4 秒)
+    WiFi.scanDelete();
+    int found = WiFi.scanNetworks(false, false);
+    if (found < 0) found = 0;
+    Serial.printf("[CLK] WiFi 扫描到 %d 个热点, 已保存 %u 个网络\n",
+                  found, (unsigned)n);
+
+    // 2) 在扫描结果里给每个"在场"的已保存网络找最强 RSSI
+    bool seen[WIFI_MAX_SAVED] = {false};
+    for (uint8_t i = 0; i < n; i++) {
+        const char* s = WifiCfg::savedSsid(i);
+        if (!s || !s[0]) continue;
+        int16_t best = -32768;
+        for (int k = 0; k < found; k++) {
+            if (strcmp(WiFi.SSID(k).c_str(), s) != 0) continue;
+            int16_t r = (int16_t)WiFi.RSSI(k);
+            if (best == -32768 || r > best) best = r;
+        }
+        if (best != -32768) {
+            order[cnt] = i;
+            rssi[cnt]  = best;
+            cnt++;
+            seen[i] = true;
+        }
     }
-    return WiFi.status() == WL_CONNECTED;
+    // 在场的按信号从强到弱排 (插入排序, cnt <= WIFI_MAX_SAVED)
+    for (uint8_t a = 1; a < cnt; a++) {
+        uint8_t oi = order[a];
+        int16_t ri = rssi[a];
+        int b = (int)a - 1;
+        while (b >= 0 && rssi[b] < ri) {
+            order[b + 1] = order[b];
+            rssi[b + 1]  = rssi[b];
+            b--;
+        }
+        order[b + 1] = oi;
+        rssi[b + 1]  = ri;
+    }
+    // 3) 没扫到的已保存网络 (隐藏热点/信号太弱) 放到最后兜底尝试
+    for (uint8_t i = 0; i < n; i++) {
+        if (!seen[i] && WifiCfg::savedSsid(i)[0]) {
+            order[cnt] = i;
+            rssi[cnt]  = -32768;
+            cnt++;
+        }
+    }
+    WiFi.scanDelete();
+
+    // ---- 按候选顺序逐个尝试, 总时长受 timeout_ms 限制 ----
+    bool ok = false;
+    for (uint8_t c = 0; c < cnt && !ok; c++) {
+        uint32_t elapsed = millis() - t0;
+        if (elapsed >= timeout_ms) break;
+        uint32_t remain = timeout_ms - elapsed;
+        uint32_t budget = (remain < WIFI_CONNECT_PER_NET_MS)
+                              ? remain : (uint32_t)WIFI_CONNECT_PER_NET_MS;
+        const char* ssid = WifiCfg::savedSsid(order[c]);
+        const char* pwd  = WifiCfg::savedPassword(order[c]);
+        if (rssi[c] == -32768) {
+            Serial.printf("[CLK] 尝试连接 '%s' (未扫到, 兜底尝试, 最多等 %lu ms)...\n",
+                          ssid, (unsigned long)budget);
+        } else {
+            Serial.printf("[CLK] 尝试连接 '%s' (RSSI %d, 最多等 %lu ms)...\n",
+                          ssid, (int)rssi[c], (unsigned long)budget);
+        }
+        WiFi.begin(ssid, pwd);
+        uint32_t t1 = millis();
+        while (WiFi.status() != WL_CONNECTED && (millis() - t1) < budget) {
+            delay(100);
+        }
+        ok = (WiFi.status() == WL_CONNECTED);
+        if (ok) {
+            Serial.printf("[CLK] WiFi 已连接: '%s' (RSSI %d)\n", ssid, (int)rssi[c]);
+        } else {
+            Serial.printf("[CLK] '%s' 连接失败 (status=%d)\n", ssid, (int)WiFi.status());
+            WiFi.disconnect();
+        }
+    }
+
+    if (!ok) {
+        Serial.println("[CLK] 已保存的网络都连不上, 关闭 WiFi 省电");
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+    }
+    return ok;
 }
 
 void Clock::wifiOff() {
