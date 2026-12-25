@@ -17,7 +17,7 @@
 namespace Battery {
 
 static Preferences s_prefs;
-static uint32_t s_usedMWh = 0;     // 已从电池取走多少 mWh
+static float    s_usedMWh = 0.0f;  // 已从电池取走的净能量 mWh (保留小数: 几百 mW 时每秒只有零点几 mWh, 取整会全丢)
 static uint32_t s_lastMs  = 0;
 static uint32_t s_saveMs  = 0;
 static bool     s_ready   = false;
@@ -39,8 +39,8 @@ static float railMAmps() {
 
 void begin() {
     s_prefs.begin("batt", false);
-    s_usedMWh = s_prefs.getUInt("used", 0);
-    if (s_usedMWh > BAT_CAPACITY_MWH) s_usedMWh = BAT_CAPACITY_MWH;
+    s_usedMWh = (float)s_prefs.getUInt("used", 0);
+    if (s_usedMWh > (float)BAT_CAPACITY_MWH) s_usedMWh = (float)BAT_CAPACITY_MWH;
 
     s_lastMs = millis();
     s_saveMs = s_lastMs;
@@ -52,11 +52,11 @@ void begin() {
         Ina219::update(millis());
         Serial.printf("[BATT] INA219 实测模式: %.2fV %.3fA  | 已用 %lu/%lu mWh (%u%%)\n",
                       Ina219::volts(), Ina219::amps(),
-                      (unsigned long)s_usedMWh, (unsigned long)BAT_CAPACITY_MWH,
+                      (unsigned long)usedMWh(), (unsigned long)BAT_CAPACITY_MWH,
                       percent());
     } else {
         Serial.printf("[BATT] 无电流检测, 功耗模型估算: %u%%  (已用 %lu / %lu mWh)\n",
-                      percent(), (unsigned long)s_usedMWh,
+                      percent(), (unsigned long)usedMWh(),
                       (unsigned long)BAT_CAPACITY_MWH);
     }
 }
@@ -79,18 +79,24 @@ void update(uint32_t nowMs) {
     }
     s_lastMs = nowMs;
 
-    // 电池侧功率 (mW): 有传感器用实测 V×I, 否则用 5V 轨模型 / buck 效率
+    // 电池侧功率 (mW), 带符号: 正 = 放电(已用增加), 负 = 充电(已用减少)
     float mW;
     if (s_sensor) {
         Ina219::update(nowMs);
-        // 方向接反时电流为负, 取绝对值继续累计
-        mW = fabsf(Ina219::amps()) * Ina219::volts() * 1000.0f;
-        if (Ina219::volts() < 1.0f) mW = 0.0f;   // 读不到电压(未接线)不累计
+        float v = Ina219::volts();
+        float a = Ina219::amps() * BAT_AMPS_SIGN;
+        // 读不到电压(未接线)或电流在零点附近时不累计;
+        // ⚠️ 以前用 fabsf(), 充电的反向电流会被当成放电, 出现"越充越少"
+        if (v < 1.0f || fabsf(a) < BAT_CURRENT_DEADBAND_A) mW = 0.0f;
+        else mW = v * a * 1000.0f;
     } else {
         mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
     }
-    s_usedMWh += (uint32_t)(mW * (dt / 3600000.0f) + 0.5f);
-    if (s_usedMWh > BAT_CAPACITY_MWH) s_usedMWh = BAT_CAPACITY_MWH;
+    // 浮点累计, 不再每秒取整 (以前 0.9W 时每秒 0.25mWh, +0.5 取整后恒为 0,
+    // 能量全被舍掉, 界面看起来永远 100%)
+    s_usedMWh += mW * (dt / 3600000.0f);
+    if (s_usedMWh < 0.0f) s_usedMWh = 0.0f;
+    if (s_usedMWh > (float)BAT_CAPACITY_MWH) s_usedMWh = (float)BAT_CAPACITY_MWH;
 
     if (nowMs - s_saveMs >= BAT_SAVE_MS) {
         s_saveMs = nowMs;
@@ -99,33 +105,43 @@ void update(uint32_t nowMs) {
 }
 
 void save() {
-    s_prefs.putUInt("used", s_usedMWh);
+    s_prefs.putUInt("used", usedMWh());
 }
 
 uint8_t percent() {
     if (!s_ready) return 100;
-    uint32_t used = (s_usedMWh > BAT_CAPACITY_MWH) ? BAT_CAPACITY_MWH : s_usedMWh;
-    return (uint8_t)(100UL - (used * 100UL) / BAT_CAPACITY_MWH);
+    float used = s_usedMWh;
+    if (used < 0.0f) used = 0.0f;
+    if (used > (float)BAT_CAPACITY_MWH) used = (float)BAT_CAPACITY_MWH;
+    return (uint8_t)(100UL - (uint32_t)(used * 100.0f / (float)BAT_CAPACITY_MWH));
 }
 
-uint32_t usedMWh() { return s_usedMWh; }
+uint32_t usedMWh() {
+    float used = s_usedMWh;
+    if (used < 0.0f) used = 0.0f;
+    if (used > (float)BAT_CAPACITY_MWH) used = (float)BAT_CAPACITY_MWH;
+    return (uint32_t)(used + 0.5f);
+}
 
 uint32_t remainMin() {
-    if (!s_ready || s_usedMWh >= BAT_CAPACITY_MWH) return 0;
+    if (!s_ready || s_usedMWh >= (float)BAT_CAPACITY_MWH) return 0;
     float mW;
     if (s_sensor) {
-        mW = fabsf(Ina219::amps()) * Ina219::volts() * 1000.0f;
-        if (mW < 1.0f) return 0;    // 电流≈0 时剩余时间无意义
+        float v = Ina219::volts();
+        float a = Ina219::amps() * BAT_AMPS_SIGN;
+        if (v < 1.0f || a <= BAT_CURRENT_DEADBAND_A) return 0;  // 充电/待机时剩余放电时间无意义
+        mW = v * a * 1000.0f;
+        if (mW < 1.0f) return 0;
     } else {
         mW = railMAmps() * 5.0f / BAT_BUCK_EFF;
     }
     if (mW <= 0.0f) return 0;
-    float minutes = ((float)(BAT_CAPACITY_MWH - s_usedMWh) / mW) * 60.0f;
+    float minutes = (((float)BAT_CAPACITY_MWH - s_usedMWh) / mW) * 60.0f;
     return (uint32_t)minutes;
 }
 
 void markFull() {
-    s_usedMWh = 0;
+    s_usedMWh = 0.0f;
     save();
 }
 
@@ -133,5 +149,6 @@ bool  hasSensor() { return s_sensor; }
 float volts()     { return s_sensor ? Ina219::volts() : 0.0f; }
 float amps()      { return s_sensor ? Ina219::amps()  : 0.0f; }
 float watts()     { return s_sensor ? Ina219::watts() : 0.0f; }
+bool  charging()  { return s_sensor && (Ina219::amps() * BAT_AMPS_SIGN) < -BAT_CURRENT_DEADBAND_A; }
 
 }  // namespace Battery

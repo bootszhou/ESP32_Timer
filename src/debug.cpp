@@ -446,8 +446,10 @@ static void cmd(char c) {
 
     case 'j': {
         if (Battery::hasSensor()) {
-            Serial.printf("[BATT] 实测 %.2fV %.3fA %.2fW | 已用 %lu/%lu mWh | %u%% | 剩余约 %lu 分钟\n",
-                          Battery::volts(), Battery::amps(), Battery::watts(),
+            const char* dir = Battery::charging() ? "充电中"
+                            : (fabsf(Battery::amps()) > BAT_CURRENT_DEADBAND_A ? "放电中" : "待机/无负载");
+            Serial.printf("[BATT] 实测 %.2fV %.3fA %.2fW (%s) | 已用 %lu/%lu mWh | %u%% | 剩余约 %lu 分钟\n",
+                          Battery::volts(), Battery::amps(), fabsf(Battery::watts()), dir,
                           (unsigned long)Battery::usedMWh(),
                           (unsigned long)BAT_CAPACITY_MWH,
                           Battery::percent(),

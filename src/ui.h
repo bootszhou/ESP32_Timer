@@ -76,6 +76,7 @@ private:
     int16_t  _lastTemp    = -999;
     int16_t  _lastWifi    = -1;
     int16_t  _lastBatt    = -1;   // 电量百分比 (状态栏脏区)
+    int16_t  _lastVolt    = -1;   // 电池电压 ×100 (状态栏电压小字脏区, -1 = 无读数)
     int16_t  _lastFace    = -1;
     int16_t  _lastRemainS = -1;
     int16_t  _lastSetSec  = -1;

@@ -34,6 +34,13 @@ Ui ui;
 static TFT_eSPI* s_tgt = nullptr;
 static TFT_eSPI& tft() { return s_tgt ? *s_tgt : display.tft(); }
 
+// 状态栏电量区域的脏区键: 百分比 / 电压(0.01V 精度); 无 INA219 或读不到电压时电压键为 -1
+static inline int16_t _battVoltKey() {
+    return (Battery::hasSensor() && Battery::volts() >= 1.0f)
+               ? (int16_t)(Battery::volts() * 100.0f + 0.5f)
+               : -1;
+}
+
 // ---- 翻面内容旋转 (功能②) ----
 // 环内可用区是半径 84 的圆: 内容画进 168x168 精灵, 再按面方向绕圆心旋转贴回。
 static const int16_t kSprHalf = 84;                 // = RING_R_IN / 2*2
@@ -293,6 +300,7 @@ void Ui::render(bool force) {
         _lastDay    = -1;
         _lastWeatherVer = -1;
         _lastBatt   = Battery::percent();
+        _lastVolt   = _battVoltKey();
         _lastWifi   = clk.synced() ? 1 : 0;   // 刚画过状态栏, 记为已同步
     } else {
         int16_t wf = clk.synced() ? 1 : 0;
@@ -301,9 +309,14 @@ void Ui::render(bool force) {
             _drawStatusBar();     // 只重画状态栏
         }
 
-        // 电量百分比变了 → 重画状态栏 (估算值, 几分钟才动一次)
+        // 电量百分比或电池电压变了 → 重画状态栏
         int16_t bp = Battery::percent();
-        if (bp != _lastBatt) { _lastBatt = bp; _drawStatusBar(); }
+        int16_t bv = _battVoltKey();
+        if (bp != _lastBatt || bv != _lastVolt) {
+            _lastBatt = bp;
+            _lastVolt = bv;
+            _drawStatusBar();
+        }
     }
 
     switch (_mode) {
@@ -316,6 +329,11 @@ void Ui::render(bool force) {
 
 // 检查"随时间自动变化"的内容, 有变化就标脏
 void Ui::_pollTimeDrivenContent() {
+    // 状态栏电池百分比/电压 (所有功能页都显示): 变化时置脏, 不能等页面自己刷
+    if ((int16_t)Battery::percent() != _lastBatt || _battVoltKey() != _lastVolt) {
+        _dirty = true;
+    }
+
     if (_mode == MODE_CLOCK) {
         DateTime dt = clk.now();
         int nowMin = dt.hour * 60 + dt.minute;
@@ -376,23 +394,45 @@ void Ui::_drawStatusBar() {
 
     const char* wd = Clock::weekdayName(dt.weekday);
     int16_t wdW = cnTextWidth(wd, 1);
-    cnText(wd, SCR_W - 4 - dateW - 6 - wdW, (STATUS_H - FONT_CN_H) / 2,
-           COL_FG_DIM, COL_BG);
+    int16_t wdX = SCR_W - 4 - dateW - 6 - wdW;
+    cnText(wd, wdX, (STATUS_H - FONT_CN_H) / 2, COL_FG_DIM, COL_BG);
 
-    // ---- 电量 (软件估算, battery.h): 电池图标 + 百分比 ----
+    // ---- 电量: 电池图标 + 百分比 + (有 INA219 时) 电压小字 ----
     uint8_t pct = Battery::percent();
     uint16_t bc = (pct >= 50) ? COL_OK : (pct >= 20 ? COL_YELLOW : COL_RED);
     tft().drawRect(22, 9, 20, 10, COL_FG_DIM);
     tft().fillRect(42, 12, 2, 4, COL_FG_DIM);
+    tft().fillRect(23, 10, 18, 8, COL_BG);   // 先擦内芯: 百分比下降时旧的填充不能残留
     int16_t fillW = (int16_t)((18.0f * pct) / 100.0f + 0.5f);
     if (fillW > 0) tft().fillRect(23, 10, fillW, 8, bc);
 
-    char pb[8];
-    sprintf(pb, "%u%%", pct);
     tft().setTextFont(FONT_SMALL);
     tft().setTextDatum(TL_DATUM);
     tft().setTextColor(bc, COL_BG);
+    char pb[8];
+    sprintf(pb, "%u%%", pct);
+    // 百分比用固定宽度的槽位: "100%" → "9%" 变短时不会留下旧字
+    int16_t pctSlot = tft().textWidth("100%") + 2;
+    tft().fillRect(48, 7, pctSlot, 16, COL_BG);
     tft().drawString(pb, 48, 7);
+
+    // 电压小字 (右对齐到"周X"左侧的固定槽位); 充电中显示橙色
+    int16_t vSlotX = 48 + pctSlot + 4;
+    int16_t vSlotW = wdX - 4 - vSlotX;
+    if (vSlotW > 0) {
+        tft().fillRect(vSlotX, 7, vSlotW, 16, COL_BG);
+        float v = Battery::volts();
+        if (Battery::hasSensor() && v >= 1.0f) {
+            char vb[12];
+            sprintf(vb, "%.2fV", v);
+            int16_t vw = tft().textWidth(vb);
+            if (vw > vSlotW) { sprintf(vb, "%.1fV", v); vw = tft().textWidth(vb); }
+            if (vw <= vSlotW) {
+                tft().setTextColor(Battery::charging() ? COL_ACCENT2 : COL_FG_DIM, COL_BG);
+                tft().drawString(vb, vSlotX + vSlotW - vw, 7);
+            }
+        }
+    }
     tft().setTextFont(1);
 }
 
