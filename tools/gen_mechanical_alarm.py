@@ -23,11 +23,12 @@
   - 2.00s 循环缓冲, 尾巴环绕写回开头 -> 无缝循环
 
 输出 (铃声小样/):
-  铃声6_机械闹铃.wav            2.00s 无缝循环 (20 锤/秒)
-  铃声6_机械闹铃_试听6秒.wav    3 个循环连放
-  铃声6_机械闹铃_试听.html       内嵌 base64, 双击即播, 自动循环
+  铃声6_机械闹铃.wav                2.00s 无缝循环 (20 锤/秒, 参考音原始频段平衡)
+  铃声6_机械闹铃_试听6秒.wav        3 个循环连放
+  铃声6_机械闹铃_试听.html           内嵌 base64, 双击即播, 自动循环
+  铃声6_机械闹铃_加厚版*.wav/.html    --balance thick: 听感响度优化版 (原版/加厚版 A/B 试听页)
 
-用法: python tools/gen_mechanical_alarm.py
+用法: python tools/gen_mechanical_alarm.py [--balance orig|thick]
 """
 
 import base64
@@ -35,6 +36,7 @@ import math
 import os
 import random
 import struct
+import sys
 import wave
 
 SR = 44100
@@ -124,8 +126,27 @@ NOISE_LP_HZ = 9500.0               # 一阶低通, 去掉参考音里没有的 >
 BELL_A_DETUNE = 1.0000
 BELL_B_DETUNE = 1.0000
 
+# 频段平衡 (听感响度优化, "加厚版"):
+#   把参考音里 9.4-10.2kHz 高频簇的部分能量挪到 5.65kHz 主簇和 2.25kHz 中频簇.
+#   小喇叭在高频端效率低, 且 ~9.86kHz 已接近多数成年人听感灵敏度下降的频段,
+#   原始能量占比 (~63% / 28% / 7%) 听感上偏小偏尖.
+#   各簇内部相对幅度/衰减时间不变, 只是三簇整体等比例缩放, 音色仍是同一只"电铃".
+#   倍率按能量目标反推: 中频簇 x1.73, 主簇 x1.23, 高频簇 x0.745 -> 能量约 63/28/7 -> 35/43/22
+BAND_BALANCE_THICK = {"mid": 1.73, "main": 1.23, "high": 0.745}
 
-def make_bell(detune, seed, phase_seed):
+
+def band_gain(f0, balance):
+    """按频段返回幅度倍率; balance=None 时为参考音原始平衡 (x1.0)"""
+    if not balance:
+        return 1.0
+    if f0 < 4000.0:
+        return balance["mid"]        # 中频簇 ~2.25kHz
+    if f0 < 9000.0:
+        return balance["main"]       # 主簇 ~5.65kHz (+6.5k/7.5k 弱模态)
+    return balance["high"]           # 高频簇 ~9.86kHz
+
+
+def make_bell(detune, seed, phase_seed, balance=None):
     """单次敲击响应 (list[float]) : 金属模态 + 锤击噪声"""
     rng = random.Random(seed)
     prng = random.Random(phase_seed)
@@ -139,7 +160,7 @@ def make_bell(detune, seed, phase_seed):
             continue
         w = 2.0 * math.pi * f / SR
         d = math.exp(-1.0 / (tau * SR))
-        e = amp
+        e = amp * band_gain(f0, balance)
         ph = prng.uniform(0.0, 2.0 * math.pi)
         for i in range(TAIL_N):
             buf[i] += e * math.sin(w * i + ph)
@@ -168,12 +189,12 @@ def make_bell(detune, seed, phase_seed):
     return buf
 
 
-def render_loop(strikes=STRIKES):
+def render_loop(strikes=STRIKES, balance=None):
     """合成无缝循环的 int16 PCM 列表"""
     # A/B 两铃共用同一组模态初相 (敲击相位连续 -> 20Hz 脉冲感为主),
     # 仅锤击噪声种子不同 (每次敲击的噪声质感略有差异)
-    bell_a = make_bell(BELL_A_DETUNE, 101, 555)
-    bell_b = make_bell(BELL_B_DETUNE, 202, 555)
+    bell_a = make_bell(BELL_A_DETUNE, 101, 555, balance)
+    bell_b = make_bell(BELL_B_DETUNE, 202, 555, balance)
     bells = (bell_a, bell_b)
 
     interval = LOOP_S / strikes
@@ -228,18 +249,65 @@ if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
     outdir = os.path.join(os.path.dirname(here), "铃声小样")
 
-    loop = render_loop()
-    p_loop = os.path.join(outdir, "铃声6_机械闹铃.wav")
+    variant = "orig"
+    if "--balance" in sys.argv:
+        variant = sys.argv[sys.argv.index("--balance") + 1]
+    thick = (variant == "thick")
+    name = "铃声6_机械闹铃_加厚版" if thick else "铃声6_机械闹铃"
+
+    loop = render_loop(balance=BAND_BALANCE_THICK if thick else None)
+    p_loop = os.path.join(outdir, name + ".wav")
     save(p_loop, loop)
     print("%s: %s (%.2fs, RMS=%.0f, peak=%d)" % (STRIKE_LABEL, p_loop, len(loop) / SR, rms(loop), max(abs(v) for v in loop)))
 
     preview = loop * 3                  # 6 秒试听 (3 个循环)
-    p_prev = os.path.join(outdir, "铃声6_机械闹铃_试听6秒.wav")
+    p_prev = os.path.join(outdir, name + "_试听6秒.wav")
     save(p_prev, preview)
     print("试听: %s (%.2fs)" % (p_prev, len(preview) / SR))
 
     with open(p_loop, "rb") as f:
         b64 = base64.b64encode(f.read()).decode()
+
+    if thick:
+        orig_path = os.path.join(outdir, "铃声6_机械闹铃.wav")
+        b64_orig = ""
+        if os.path.exists(orig_path):
+            with open(orig_path, "rb") as f:
+                b64_orig = base64.b64encode(f.read()).decode()
+        html = """<!doctype html><meta charset="utf-8">
+<title>机械闹铃 · 加厚版 试听 (A/B 对比)</title>
+<style>
+ body{background:#12151c;color:#e8ecf4;font-family:'Segoe UI','Microsoft YaHei',sans-serif;
+      max-width:760px;margin:40px auto;padding:0 20px}
+ h1{font-weight:600;font-size:22px;margin-bottom:6px}
+ .c{background:#1b202b;border:1px solid #2a3242;border-radius:12px;padding:16px 18px;margin:14px 0}
+ h2{font-size:16px;margin:0 0 8px}
+ p{color:#93a1b8;font-size:13px;line-height:1.7}
+ audio{width:100%}
+ a{color:#7fb3ff}
+ table{border-collapse:collapse;font-size:13px;margin-top:6px}
+ td,th{border:1px solid #2a3242;padding:4px 10px;text-align:center}
+ </style>
+<h1>铃声 6 · 机械闹铃 · 加厚版（听感响度优化）</h1>
+<p>同一只"电铃"（同样的模态频率/衰减时间/20 锤每秒/锤击噪声），只调整三个频段的能量占比：
+把参考音里占 <b>63%</b> 的 9.4–10.2kHz 高频簇压到约 <b>35%</b>，挪给 5.65kHz 主簇（28%→约43%）和 2.25kHz 中频簇（7%→约22%）。
+峰值仍是满幅 32000（不削顶），但能量落在小喇叭更常听得到的频段，听感会更"厚"、不那么尖。</p>
+<table><tr><th>频段</th><th>原版（参考音平衡）</th><th>加厚版</th></tr>
+<tr><td>9.4–10.2 kHz 高频簇</td><td>约 63%</td><td>约 35%</td></tr>
+<tr><td>5.3–6.0 kHz 主簇</td><td>约 28%</td><td>约 43%</td></tr>
+<tr><td>2.0–2.5 kHz 中频簇</td><td>约 7%</td><td>约 22%</td></tr></table>
+<div class='c'><h2>原版（当前固件 .wav，未改动）</h2>
+<audio controls loop src='data:audio/wav;base64,__B64_ORIG__'></audio></div>
+<div class='c'><h2>加厚版（A/B 试听，2.00s 无缝循环）</h2>
+<audio controls loop src='data:audio/wav;base64,__B64__'></audio></div>
+<p>文件：铃声6_机械闹铃_加厚版.wav（循环体）/ 铃声6_机械闹铃_加厚版_试听6秒.wav（3 个循环）。
+先试听对比；确认要哪版后我再替换进固件并烧录。</p>
+""".replace("__B64_ORIG__", b64_orig).replace("__B64__", b64)
+        p_html = os.path.join(outdir, name + "_试听.html")
+        with open(p_html, "w", encoding="utf-8") as f:
+            f.write(html)
+        print("试听页: " + p_html)
+        sys.exit(0)
 
     html = """<!doctype html><meta charset="utf-8">
 <title>机械闹铃 试听（参考电铃/高频金属声）</title>
