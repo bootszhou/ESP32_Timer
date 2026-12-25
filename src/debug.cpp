@@ -165,7 +165,7 @@ static void help() {
     Serial.println("  m  IMU 朝向标定指引");
     Serial.println("  t  触摸原始值 开/关");
     Serial.println("  T  触摸校准复位到 config.h 默认值");
-    Serial.println("  z  提示音 300ms (功放)");
+    Serial.println("  z  铃声6_机械闹铃 一遍 2.0s (功放)");
     Serial.println("  Z  闹铃 5s (功放, 试响度)");
     Serial.println("  a  功放测试音 1kHz 500ms");
     Serial.println("  A  功放扫频 100Hz→4kHz 2s (测频响)");

@@ -141,7 +141,7 @@
 #define AUDIO_TX_RATE          44100   // 功放采样率
 #define AUDIO_RX_RATE          16000   // 麦克风采样率 (语音够用, 省 RAM/CPU)
 #define AUDIO_VOLUME_DEFAULT      50   // 0-100, 功放音量(软件衰减)
-#define AUDIO_ALARM_VOLUME        75   // 闹铃响度 (比测试音大, 盖过环境噪声)
+#define AUDIO_ALARM_VOLUME       100   // 闹铃响度 0-100: 100 = 数字满幅 (kRingtone 峰值 32000 < 32767, 不削顶)
 #define AUDIO_BLIP_VOLUME         40   // 按键反馈短音
 #define AUDIO_BOOT_CHIME           0   // 1 = 开机播放 80ms 提示音(便于确认功放活着)
 

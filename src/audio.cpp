@@ -383,6 +383,13 @@ static inline int32_t ampOfPercent(uint8_t pct) {
     return (int32_t)(32767.0f * 0.70f * (pct / 100.0f));
 }
 
+// 闹铃响度: 0-100 直接映射到数字满幅, 不再打 0.70 折扣。
+// kRingtone[] 峰值已归一化到 32000 (< 32767), 100% 时输出峰值 = 32000,
+// 不会削顶; 相比旧版 (75% × 0.70) 峰值 16800 → 32000, 约 +5.6dB。
+static inline int32_t alarmAmpOfPercent(uint8_t pct) {
+    return (int32_t)(32767.0f * (pct / 100.0f));
+}
+
 // 新铃声是连续无缝循环, 只在起播第一遍开头做 5ms 淡入; 循环点不淡入淡出。
 // 停播的 10ms 淡出由 alarmOff() 用 s_pcmLast 生成。
 static const uint32_t kPcmFadeIn = (uint32_t)(AUDIO_TX_RATE / 200);   // 5ms
@@ -462,7 +469,7 @@ void update() {
 
     // 铃声采样: 每次最多喂 2 块 (≈23ms); DMA 满(written==0)就下次再来
     if (s_ringMode == RING_PCM) {
-        const int32_t amp = ampOfPercent(s_alarmVol);
+        const int32_t amp = alarmAmpOfPercent(s_alarmVol);
         for (int k = 0; k < 2; k++) {
             uint32_t pos = s_pcmPos;
             const bool firstPass = s_pcmFirstLoop;

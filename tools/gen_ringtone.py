@@ -4,9 +4,8 @@
 
   - 输入: 单声道 16bit 44.1kHz PCM WAV (默认 铃声小样/铃声6_机械闹铃.wav)
   - 输出: src/ringtone_data.h (kRingtoneRate / kRingtoneLen / kRingtone[])
-  - 峰值归一化到 32000: 与 audio.cpp 的 ampOfPercent(音量) 相乘后
-    留 ~6% 余量, 不会削顶, 配合 AUDIO_ALARM_VOLUME=75 时实际输出峰值
-    ≈ 32000 * 17202 / 32768 ≈ 16800 (约 -5.8dBFS), 与旧铃声响度一致。
+  - 峰值归一化到 32000: 闹铃走 alarmAmpOfPercent() (0-100 直接映射满幅),
+    配合 AUDIO_ALARM_VOLUME=100 时实际输出峰值 = 32000 (约 -0.2dBFS), 留 ~2% 余量不削顶。
 
 用法: python tools/gen_ringtone.py [wav路径]
 """
