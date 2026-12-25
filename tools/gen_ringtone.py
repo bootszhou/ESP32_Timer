@@ -2,7 +2,8 @@
 """
 把 铃声小样/*.wav 转成固件内嵌头文件 src/ringtone_data.h
 
-  - 输入: 单声道 16bit 44.1kHz PCM WAV (默认 铃声小样/铃声6_机械闹铃.wav)
+  - 输入: 单声道 16bit 44.1kHz PCM WAV (默认 铃声小样/铃声6_机械闹铃_加厚版.wav)
+    加厚版 = 听感响度优化版 (三簇能量 63/28/7 -> 35/43/22, 峰值不变), 见 gen_mechanical_alarm.py
   - 输出: src/ringtone_data.h (kRingtoneRate / kRingtoneLen / kRingtone[])
   - 峰值归一化到 32000: 闹铃走 alarmAmpOfPercent() (0-100 直接映射满幅),
     配合 AUDIO_ALARM_VOLUME=100 时实际输出峰值 = 32000 (约 -0.2dBFS), 留 ~2% 余量不削顶。
@@ -18,7 +19,7 @@ SR = 44100
 TARGET_PEAK = 32000
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-DEFAULT_WAV = os.path.join(ROOT, "铃声小样", "铃声6_机械闹铃.wav")
+DEFAULT_WAV = os.path.join(ROOT, "铃声小样", "铃声6_机械闹铃_加厚版.wav")
 OUT_H = os.path.join(ROOT, "src", "ringtone_data.h")
 
 

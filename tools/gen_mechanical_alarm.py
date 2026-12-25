@@ -28,7 +28,8 @@
   铃声6_机械闹铃_试听.html           内嵌 base64, 双击即播, 自动循环
   铃声6_机械闹铃_加厚版*.wav/.html    --balance thick: 听感响度优化版 (原版/加厚版 A/B 试听页)
 
-用法: python tools/gen_mechanical_alarm.py [--balance orig|thick]
+用法: python tools/gen_mechanical_alarm.py [--balance thick|orig]
+      (默认 thick = 加厚版, 即固件当前使用的版本; --balance orig 生成参考音原始平衡版)
 """
 
 import base64
@@ -249,7 +250,7 @@ if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
     outdir = os.path.join(os.path.dirname(here), "铃声小样")
 
-    variant = "orig"
+    variant = "thick"               # 固件当前用加厚版 (2026-12-25 用户试听后选定)
     if "--balance" in sys.argv:
         variant = sys.argv[sys.argv.index("--balance") + 1]
     thick = (variant == "thick")
@@ -296,7 +297,7 @@ if __name__ == "__main__":
 <tr><td>9.4–10.2 kHz 高频簇</td><td>约 63%</td><td>约 35%</td></tr>
 <tr><td>5.3–6.0 kHz 主簇</td><td>约 28%</td><td>约 43%</td></tr>
 <tr><td>2.0–2.5 kHz 中频簇</td><td>约 7%</td><td>约 22%</td></tr></table>
-<div class='c'><h2>原版（当前固件 .wav，未改动）</h2>
+<div class='c'><h2>原版（参考音原始平衡，仅供对比）</h2>
 <audio controls loop src='data:audio/wav;base64,__B64_ORIG__'></audio></div>
 <div class='c'><h2>加厚版（A/B 试听，2.00s 无缝循环）</h2>
 <audio controls loop src='data:audio/wav;base64,__B64__'></audio></div>
